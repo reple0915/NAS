@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableExtensions
 cd /d "%~dp0"
 title Redplane NAS - YouTube Edition
 
@@ -25,7 +25,7 @@ if errorlevel 1 (
 where caddy >nul 2>&1
 if errorlevel 1 (
   if not exist "%~dp0caddy.exe" (
-    echo [ERROR] Caddy를 찾을 수 없습니다. caddy.exe를 PATH에 추가하거나 이 폴더에 넣으세요.
+    echo [ERROR] Caddy를 찾을 수 없습니다.
     pause
     exit /b 1
   ) else (
@@ -35,25 +35,61 @@ if errorlevel 1 (
   set "CADDY_CMD=caddy"
 )
 
+rem Resolve executables explicitly so Node does not fail with ENOENT.
 where yt-dlp >nul 2>&1
 if errorlevel 1 (
-  if not exist "%~dp0yt-dlp.exe" (
-    echo [ERROR] yt-dlp를 찾을 수 없습니다.
-    echo         yt-dlp.exe를 PATH에 추가하거나 이 폴더에 넣으세요.
+  if exist "%~dp0yt-dlp.exe" (
+    set "YTDLP_BIN=%~dp0yt-dlp.exe"
+  ) else if exist "%USERPROFILE%\bin\yt-dlp.exe" (
+    set "YTDLP_BIN=%USERPROFILE%\bin\yt-dlp.exe"
+  ) else (
+    echo [ERROR] yt-dlp.exe를 찾을 수 없습니다.
+    echo         PATH 또는 NAS 폴더에 yt-dlp.exe를 넣으세요.
     pause
     exit /b 1
   )
+) else (
+  for /f "delims=" %%I in ('where yt-dlp') do if not defined YTDLP_BIN set "YTDLP_BIN=%%I"
 )
 
 where ffmpeg >nul 2>&1
 if errorlevel 1 (
-  if not exist "%~dp0ffmpeg.exe" (
-    echo [ERROR] ffmpeg를 찾을 수 없습니다.
-    echo         ffmpeg.exe를 PATH에 추가하거나 이 폴더에 넣으세요.
+  if exist "%~dp0ffmpeg.exe" (
+    set "FFMPEG_BIN=%~dp0ffmpeg.exe"
+  ) else if exist "%USERPROFILE%\bin\ffmpeg.exe" (
+    set "FFMPEG_BIN=%USERPROFILE%\bin\ffmpeg.exe"
+  ) else (
+    echo [ERROR] ffmpeg.exe를 찾을 수 없습니다.
     pause
     exit /b 1
   )
+) else (
+  for /f "delims=" %%I in ('where ffmpeg') do if not defined FFMPEG_BIN set "FFMPEG_BIN=%%I"
 )
+
+where ffprobe >nul 2>&1
+if errorlevel 1 (
+  if exist "%~dp0ffprobe.exe" (
+    set "FFPROBE_BIN=%~dp0ffprobe.exe"
+  ) else if exist "%USERPROFILE%\bin\ffprobe.exe" (
+    set "FFPROBE_BIN=%USERPROFILE%\bin\ffprobe.exe"
+  ) else (
+    echo [ERROR] ffprobe.exe를 찾을 수 없습니다.
+    pause
+    exit /b 1
+  )
+) else (
+  for /f "delims=" %%I in ('where ffprobe') do if not defined FFPROBE_BIN set "FFPROBE_BIN=%%I"
+)
+
+set "YTDLP_BIN=%YTDLP_BIN:\=/%"
+set "FFMPEG_BIN=%FFMPEG_BIN:\=/%"
+set "FFPROBE_BIN=%FFPROBE_BIN:\=/%"
+
+echo [OK] yt-dlp: %YTDLP_BIN%
+echo [OK] ffmpeg:  %FFMPEG_BIN%
+echo [OK] ffprobe: %FFPROBE_BIN%
+echo.
 
 if not exist "%~dp0node_modules" (
   echo [INFO] Node 모듈이 없어 npm install을 실행합니다...
@@ -66,7 +102,7 @@ if not exist "%~dp0node_modules" (
 )
 
 echo [1/2] NAS 서버 시작...
-start "Redplane NAS" cmd /k "cd /d "%~dp0" && npm start"
+start "Redplane NAS" cmd /k "cd /d "%~dp0" && set "YTDLP_BIN=%YTDLP_BIN%" && set "FFMPEG_BIN=%FFMPEG_BIN%" && set "FFPROBE_BIN=%FFPROBE_BIN%" && npm start"
 
 timeout /t 2 /nobreak >nul
 
