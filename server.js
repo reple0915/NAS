@@ -112,23 +112,22 @@ app.get('/api/files', requireAdmin, (_req, res) => {
   res.json({ files, usedBytes, totalFiles: files.length, storageLimit: STORAGE_LIMIT });
 });
 
-app.post('/api/upload', requireAdmin, (_req, res) => {
+app.post('/api/upload', requireAdmin, (req, res) => {
   const currentUsed = totalBytes();
-  upload.single('file')(_req, res, (err) => {
+  upload.single('file')(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: `파일 크기 제한(${MAX_FILE_SIZE} bytes)을 초과했습니다.` });
       return res.status(400).json({ error: err.message || '업로드에 실패했습니다.' });
     }
-    if (!res.req.file) return res.status(400).json({ error: '파일이 없습니다.' });
-    const file = res.req.file;
+    if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
 
-    if (STORAGE_LIMIT > 0 && currentUsed + file.size > STORAGE_LIMIT) {
-      fs.unlink(file.path, () => {});
+    if (STORAGE_LIMIT > 0 && currentUsed + req.file.size > STORAGE_LIMIT) {
+      fs.unlink(req.file.path, () => {});
       return res.status(413).json({ error: '저장 공간이 부족합니다.' });
     }
 
-    const id = file.filename.split('__')[0];
-    res.status(201).json({ id, name: file.originalname, size: file.size, url: `${PUBLIC_URL}/f/${encodeURIComponent(id)}` });
+    const id = req.file.filename.split('__')[0];
+    res.status(201).json({ id, name: req.file.originalname, size: req.file.size, url: `${PUBLIC_URL}/f/${encodeURIComponent(id)}` });
   });
 });
 
