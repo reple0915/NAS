@@ -2,7 +2,6 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-// Simple .env loader so the project works without dotenv.
 const envPath = path.join(__dirname, '.env');
 if (fs.existsSync(envPath)) {
   for (const raw of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
@@ -12,17 +11,15 @@ if (fs.existsSync(envPath)) {
     if (i < 1) continue;
     const key = line.slice(0, i).trim();
     let value = line.slice(i + 1).trim();
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
     if (!process.env[key]) process.env[key] = value;
   }
 }
 
 const express = require('express');
 const multer = require('multer');
-
 const app = express();
+
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://redplane.kro.kr').replace(/\/$/, '');
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, 'uploads'));
@@ -70,6 +67,17 @@ function findFile(id) {
   return entry ? path.join(UPLOAD_DIR, entry.name) : null;
 }
 
+function contentType(name) {
+  const ext = path.extname(name).toLowerCase();
+  const types = {
+    '.mp4': 'video/mp4', '.webm': 'video/webm', '.ogv': 'video/ogg', '.ogg': 'video/ogg', '.mov': 'video/quicktime',
+    '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac',
+    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+    '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8'
+  };
+  return types[ext] || 'application/octet-stream';
+}
+
 function listFiles() {
   return fs.readdirSync(UPLOAD_DIR, { withFileTypes: true })
     .filter(e => e.isFile())
@@ -78,17 +86,17 @@ function listFiles() {
       if (!parsed) return null;
       const filePath = path.join(UPLOAD_DIR, e.name);
       const stat = fs.statSync(filePath);
-      const encodedId = encodeURIComponent(parsed.id);
-      const encodedName = encodeURIComponent(parsed.originalName);
+      const id = encodeURIComponent(parsed.id);
+      const name = encodeURIComponent(parsed.originalName);
       return {
         id: parsed.id,
         name: parsed.originalName,
         size: stat.size,
         createdAt: stat.birthtime.toISOString(),
         updatedAt: stat.mtime.toISOString(),
-        shareUrl: `${PUBLIC_URL}/f/${encodedId}`,
-        vrchatUrl: `${PUBLIC_URL}/v/${encodedId}/${encodedName}`,
-        downloadUrl: `${PUBLIC_URL}/download/${encodedId}`
+        shareUrl: `${PUBLIC_URL}/f/${id}`,
+        vrchatUrl: `${PUBLIC_URL}/v/${id}/${name}`,
+        downloadUrl: `${PUBLIC_URL}/download/${id}`
       };
     })
     .filter(Boolean)
@@ -99,91 +107,21 @@ function totalBytes() {
   return listFiles().reduce((sum, file) => sum + file.size, 0);
 }
 
-function contentType(name) {
-  const ext = path.extname(name).toLowerCase();
-  const types = {
-    '.mp4': 'video/mp4', '.webm': 'video/webm', '.ogv': 'video/ogg', '.ogg': 'video/ogg',
-    '.mov': 'video/quicktime',
-    '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac',
-    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
-    '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8'
-  };
-  return types[ext] || 'application/octet-stream';
-}
-
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
   filename: (_req, file, cb) => cb(null, `${makeId()}__${sanitizeName(file.originalname)}`)
 });
 const upload = multer({ storage, limits: { fileSize: MAX_FILE_SIZE, files: 1 } });
 
-app.get('/api/config', (_req, res) => {
-  res.json({
-    publicUrl: PUBLIC_URL,
-    authRequired: Boolean(ADMIN_KEY),
-    maxFileSize: MAX_FILE_SIZE,
-    storageLimit: STORAGE_LIMIT
-  });
-});
-
-app.get('/api/files', requireAdmin, (_req, res) => {
-  const files = listFiles();
-  res.json({ files, totalFiles: files.length, usedBytes: files.reduce((s, f) => s + f.size, 0), storageLimit: STORAGE_LIMIT });
-});
-
-app.post('/api/upload', requireAdmin, (req, res) => {
-  const before = totalBytes();
-  upload.single('file')(req, res, err => {
-    if (err) {
-      if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: '파일 크기 제한을 초과했습니다.' });
-      return res.status(400).json({ error: err.message || '업로드에 실패했습니다.' });
-    }
-    if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
-    if (STORAGE_LIMIT > 0 && before + req.file.size > STORAGE_LIMIT) {
-      return fs.unlink(req.file.path, () => res.status(413).json({ error: '저장 공간이 부족합니다.' }));
-    }
-    const id = req.file.filename.split('__')[0];
-    const encodedId = encodeURIComponent(id);
-    const encodedName = encodeURIComponent(req.file.originalname);
-    const response = {
-      id,
-      name: req.file.originalname,
-      size: req.file.size,
-      shareUrl: `${PUBLIC_URL}/f/${encodedId}`,
-      vrchatUrl: `${PUBLIC_URL}/v/${encodedId}/${encodedName}`,
-      downloadUrl: `${PUBLIC_URL}/download/${encodedId}`
-    };
-    res.status(201).json(response);
-  });
-});
-
-app.get('/api/share/:id', (req, res) => {
-  const filePath = findFile(req.params.id);
-  if (!filePath) return res.status(404).json({ error: '파일을 찾을 수 없습니다.' });
-  const parsed = parseStoredName(path.basename(filePath));
-  const stat = fs.statSync(filePath);
-  res.json({
-    id: parsed.id,
-    name: parsed.originalName,
-    size: stat.size,
-    updatedAt: stat.mtime.toISOString(),
-    type: contentType(parsed.originalName),
-    streamUrl: `/v/${encodeURIComponent(parsed.id)}/${encodeURIComponent(parsed.originalName)}`,
-    vrchatUrl: `${PUBLIC_URL}/v/${encodeURIComponent(parsed.id)}/${encodeURIComponent(parsed.originalName)}`,
-    downloadUrl: `/download/${encodeURIComponent(parsed.id)}`,
-    shareUrl: `${PUBLIC_URL}/f/${encodeURIComponent(parsed.id)}`
-  });
-});
-
-// Direct media endpoint for browser players and VRChat.
-// The filename is intentionally ignored for lookup; it is included in the URL so the link looks like a media file (.mp4/.webm).
-app.get('/v/:id/:filename', (req, res) => {
-  const filePath = findFile(req.params.id);
+function serveMedia(req, res, id) {
+  const filePath = findFile(id);
   if (!filePath) return res.status(404).send('파일을 찾을 수 없습니다.');
   const parsed = parseStoredName(path.basename(filePath));
   if (!parsed) return res.status(404).send('파일을 찾을 수 없습니다.');
 
-  const stat = fs.statSync(filePath);
+  let stat;
+  try { stat = fs.statSync(filePath); } catch { return res.status(404).send('파일을 찾을 수 없습니다.'); }
+
   const total = stat.size;
   const type = contentType(parsed.originalName);
   const range = req.headers.range;
@@ -197,22 +135,23 @@ app.get('/v/:id/:filename', (req, res) => {
 
   if (!range) {
     res.setHeader('Content-Length', total);
+    if (req.method === 'HEAD') return res.end();
     return fs.createReadStream(filePath).pipe(res);
   }
 
-  const m = /^bytes=(\d*)-(\d*)$/.exec(range);
-  if (!m) return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (!match) return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
 
-  let start = m[1] ? Number.parseInt(m[1], 10) : NaN;
-  let end = m[2] ? Number.parseInt(m[2], 10) : NaN;
+  let start = match[1] ? Number.parseInt(match[1], 10) : NaN;
+  let end = match[2] ? Number.parseInt(match[2], 10) : NaN;
 
   if (Number.isNaN(start)) {
     const suffix = end;
     if (!Number.isFinite(suffix) || suffix <= 0) return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
     start = Math.max(total - suffix, 0);
     end = total - 1;
-  } else {
-    if (Number.isNaN(end) || end >= total) end = total - 1;
+  } else if (Number.isNaN(end) || end >= total) {
+    end = total - 1;
   }
 
   if (start < 0 || start >= total || end < start) return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
@@ -220,21 +159,78 @@ app.get('/v/:id/:filename', (req, res) => {
   res.status(206);
   res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
   res.setHeader('Content-Length', end - start + 1);
+  if (req.method === 'HEAD') return res.end();
   fs.createReadStream(filePath, { start, end }).pipe(res);
+}
+
+app.get('/api/config', (_req, res) => res.json({
+  publicUrl: PUBLIC_URL,
+  authRequired: Boolean(ADMIN_KEY),
+  maxFileSize: MAX_FILE_SIZE,
+  storageLimit: STORAGE_LIMIT
+}));
+
+app.get('/api/files', requireAdmin, (_req, res) => {
+  const files = listFiles();
+  res.json({
+    files,
+    totalFiles: files.length,
+    usedBytes: files.reduce((sum, file) => sum + file.size, 0),
+    storageLimit: STORAGE_LIMIT
+  });
 });
 
-// Compatibility alias without the filename.
-app.get('/stream/:id', (req, res, next) => {
+app.post('/api/upload', requireAdmin, (req, res) => {
+  const before = totalBytes();
+  upload.single('file')(req, res, err => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: '파일 크기 제한을 초과했습니다.' });
+      return res.status(400).json({ error: err.message || '업로드에 실패했습니다.' });
+    }
+    if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
+    if (STORAGE_LIMIT > 0 && before + req.file.size > STORAGE_LIMIT) {
+      return fs.unlink(req.file.path, () => res.status(413).json({ error: '저장 공간이 부족합니다.' }));
+    }
+
+    const id = req.file.filename.split('__')[0];
+    const encodedId = encodeURIComponent(id);
+    const encodedName = encodeURIComponent(req.file.originalname);
+    res.status(201).json({
+      id,
+      name: req.file.originalname,
+      size: req.file.size,
+      shareUrl: `${PUBLIC_URL}/f/${encodedId}`,
+      vrchatUrl: `${PUBLIC_URL}/v/${encodedId}/${encodedName}`,
+      downloadUrl: `${PUBLIC_URL}/download/${encodedId}`
+    });
+  });
+});
+
+app.get('/api/share/:id', (req, res) => {
   const filePath = findFile(req.params.id);
-  if (!filePath) return res.status(404).send('파일을 찾을 수 없습니다.');
+  if (!filePath) return res.status(404).json({ error: '파일을 찾을 수 없습니다.' });
   const parsed = parseStoredName(path.basename(filePath));
-  req.params.filename = parsed.originalName;
-  next();
+  const stat = fs.statSync(filePath);
+  const encodedId = encodeURIComponent(parsed.id);
+  const encodedName = encodeURIComponent(parsed.originalName);
+  res.json({
+    id: parsed.id,
+    name: parsed.originalName,
+    size: stat.size,
+    updatedAt: stat.mtime.toISOString(),
+    type: contentType(parsed.originalName),
+    streamUrl: `${PUBLIC_URL}/v/${encodedId}/${encodedName}`,
+    vrchatUrl: `${PUBLIC_URL}/v/${encodedId}/${encodedName}`,
+    downloadUrl: `/download/${encodedId}`,
+    shareUrl: `${PUBLIC_URL}/f/${encodedId}`
+  });
 });
-app.get('/stream/:id/:filename', (req, res) => {
-  req.url = `/v/${encodeURIComponent(req.params.id)}/${encodeURIComponent(req.params.filename)}`;
-  return app._router.handle(req, res);
-});
+
+app.get('/v/:id/:filename', (req, res) => serveMedia(req, res, req.params.id));
+app.head('/v/:id/:filename', (req, res) => serveMedia(req, res, req.params.id));
+
+app.get('/stream/:id', (req, res) => serveMedia(req, res, req.params.id));
+app.head('/stream/:id', (req, res) => serveMedia(req, res, req.params.id));
 
 app.get('/download/:id', (req, res) => {
   const filePath = findFile(req.params.id);
@@ -258,6 +254,7 @@ app.delete('/api/files/:id', requireAdmin, (req, res) => {
 });
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, uptime: process.uptime() }));
+
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 app.use((err, _req, res, _next) => {
   console.error(err);
