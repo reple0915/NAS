@@ -1,7 +1,23 @@
+const fs = require('fs');
+const path = require('path');
+
+// Load a simple .env file without adding another runtime dependency.
+const envPath = path.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  for (const rawLine of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const index = line.indexOf('=');
+    if (index < 1) continue;
+    const key = line.slice(0, index).trim();
+    let value = line.slice(index + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    if (!process.env[key]) process.env[key] = value;
+  }
+}
+
 const express = require('express');
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
 const crypto = require('crypto');
 
 const app = express();
@@ -20,7 +36,7 @@ app.use(express.json({ limit: '1mb' }));
 
 function requireAdmin(req, res, next) {
   if (!ADMIN_KEY) return next();
-  const key = req.get('x-admin-key') || req.query.key || '';
+  const key = req.get('x-admin-key') || '';
   if (key !== ADMIN_KEY) return res.status(401).json({ error: '관리자 인증이 필요합니다.' });
   next();
 }
@@ -96,22 +112,23 @@ app.get('/api/files', requireAdmin, (_req, res) => {
   res.json({ files, usedBytes, totalFiles: files.length, storageLimit: STORAGE_LIMIT });
 });
 
-app.post('/api/upload', requireAdmin, (req, res) => {
+app.post('/api/upload', requireAdmin, (_req, res) => {
   const currentUsed = totalBytes();
-  upload.single('file')(req, res, (err) => {
+  upload.single('file')(_req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: `파일 크기 제한(${MAX_FILE_SIZE} bytes)을 초과했습니다.` });
       return res.status(400).json({ error: err.message || '업로드에 실패했습니다.' });
     }
-    if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
+    if (!res.req.file) return res.status(400).json({ error: '파일이 없습니다.' });
+    const file = res.req.file;
 
-    if (STORAGE_LIMIT > 0 && currentUsed + req.file.size > STORAGE_LIMIT) {
-      fs.unlink(req.file.path, () => {});
+    if (STORAGE_LIMIT > 0 && currentUsed + file.size > STORAGE_LIMIT) {
+      fs.unlink(file.path, () => {});
       return res.status(413).json({ error: '저장 공간이 부족합니다.' });
     }
 
-    const id = req.file.filename.split('__')[0];
-    res.status(201).json({ id, name: req.file.originalname, size: req.file.size, url: `${PUBLIC_URL}/f/${encodeURIComponent(id)}` });
+    const id = file.filename.split('__')[0];
+    res.status(201).json({ id, name: file.originalname, size: file.size, url: `${PUBLIC_URL}/f/${encodeURIComponent(id)}` });
   });
 });
 
@@ -137,7 +154,7 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, uptime: process.uptim
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 app.use((err, _req, res, _next) => {
   console.error(err);
-  res.status(500).json({ error: '서버 오류가 발생했습니다.' });
+  if (!res.headersSent) res.status(500).json({ error: '서버 오류가 발생했습니다.' });
 });
 
 app.listen(PORT, '0.0.0.0', () => {
