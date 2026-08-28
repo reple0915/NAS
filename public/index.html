@@ -1,247 +1,64 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>My NAS</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>Redplane NAS</title>
 <style>
-  :root {
-    --bg: #f4f6f8;
-    --panel: #fff;
-    --line: #e5e7eb;
-    --text: #111827;
-    --muted: #6b7280;
-    --accent: #2563eb;
-    --accent-soft: #eff6ff;
-    --danger: #dc2626;
-    --sidebar: 240px;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", sans-serif;
-    background: var(--bg);
-    color: var(--text);
-  }
-  .app { min-height: 100vh; display: flex; }
-  aside {
-    width: var(--sidebar);
-    background: #fff;
-    border-right: 1px solid var(--line);
-    padding: 22px 14px;
-    display: flex;
-    flex-direction: column;
-    position: sticky;
-    top: 0;
-    height: 100vh;
-  }
-  .brand { display:flex; align-items:center; gap:10px; font-weight:800; font-size:20px; padding:0 10px 24px; }
-  .brand-icon { width:34px; height:34px; border-radius:10px; background:#111827; color:#fff; display:grid; place-items:center; }
-  nav button {
-    width:100%; border:0; background:transparent; text-align:left; padding:11px 12px; border-radius:9px;
-    font-size:14px; cursor:pointer; color:#374151; margin-bottom:3px;
-  }
-  nav button.active, nav button:hover { background:#f3f4f6; color:#111827; }
-  .side-bottom { margin-top:auto; padding:12px 10px 0; }
-  .storage-box { border:1px solid var(--line); border-radius:12px; padding:13px; }
-  .storage-title { font-size:12px; color:var(--muted); margin-bottom:8px; }
-  .storage-bar { height:7px; background:#eef0f2; border-radius:99px; overflow:hidden; }
-  .storage-bar span { display:block; height:100%; width:0; background:var(--accent); border-radius:99px; }
-  .storage-text { margin-top:8px; font-size:12px; color:#374151; }
-  main { flex:1; min-width:0; }
-  header { height:74px; background:#fff; border-bottom:1px solid var(--line); display:flex; align-items:center; padding:0 28px; gap:14px; }
-  .search { flex:1; max-width:560px; position:relative; }
-  .search input { width:100%; border:1px solid var(--line); background:#f9fafb; border-radius:10px; padding:11px 14px 11px 38px; outline:none; font-size:14px; }
-  .search input:focus { background:#fff; border-color:#c7d2fe; }
-  .search-icon { position:absolute; left:13px; top:10px; color:#9ca3af; }
-  .upload-btn { margin-left:auto; border:0; border-radius:10px; padding:11px 16px; background:var(--accent); color:#fff; cursor:pointer; font-weight:700; }
-  .content { padding:26px 28px 40px; }
-  .topline { display:flex; justify-content:space-between; align-items:end; gap:20px; margin-bottom:22px; }
-  .title h1 { margin:0 0 4px; font-size:26px; letter-spacing:-.02em; }
-  .title p { margin:0; color:var(--muted); font-size:13px; }
-  .view-actions { display:flex; gap:6px; }
-  .icon-btn { width:38px; height:38px; border:1px solid var(--line); background:#fff; border-radius:9px; cursor:pointer; }
-  .icon-btn.active { background:#f3f4f6; }
-  .dropzone { border:1.5px dashed #cbd5e1; background:#fff; border-radius:14px; padding:20px; text-align:center; margin-bottom:22px; transition:.15s; }
-  .dropzone.drag { border-color:var(--accent); background:var(--accent-soft); }
-  .dropzone strong { font-size:14px; }
-  .dropzone div { color:var(--muted); font-size:12px; margin-top:5px; }
-  .table-wrap { background:#fff; border:1px solid var(--line); border-radius:14px; overflow:hidden; }
-  table { width:100%; border-collapse:collapse; }
-  th, td { padding:13px 16px; border-bottom:1px solid #eef0f2; text-align:left; font-size:13px; }
-  th { color:#6b7280; font-size:11px; text-transform:uppercase; letter-spacing:.04em; background:#fafafa; }
-  tr:last-child td { border-bottom:0; }
-  .name-cell { display:flex; align-items:center; gap:10px; min-width:0; }
-  .file-icon { width:34px; height:34px; border-radius:8px; display:grid; place-items:center; background:#f3f4f6; flex:none; font-size:16px; }
-  .name-text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:520px; }
-  .muted { color:var(--muted); }
-  .actions { display:flex; gap:5px; justify-content:flex-end; }
-  .action { border:1px solid var(--line); background:#fff; border-radius:7px; padding:7px 9px; cursor:pointer; font-size:12px; }
-  .action:hover { background:#f9fafb; }
-  .action.danger { color:var(--danger); }
-  .empty { text-align:center; padding:64px 20px; color:var(--muted); }
-  .empty .big { font-size:42px; margin-bottom:8px; }
-  .progress { display:none; margin-top:12px; height:6px; background:#eef2f7; border-radius:99px; overflow:hidden; }
-  .progress span { display:block; height:100%; width:0; background:var(--accent); transition:width .15s; }
-  .toast { position:fixed; right:24px; bottom:24px; background:#111827; color:#fff; padding:11px 14px; border-radius:9px; font-size:13px; opacity:0; transform:translateY(10px); pointer-events:none; transition:.2s; }
-  .toast.show { opacity:1; transform:translateY(0); }
-  @media (max-width: 800px) {
-    aside { width:72px; padding:18px 8px; }
-    .brand span, nav button span, .storage-box { display:none; }
-    .brand { justify-content:center; padding:0 0 24px; }
-    nav button { text-align:center; font-size:18px; }
-    header { padding:0 14px; }
-    .content { padding:18px 14px 30px; }
-    th:nth-child(3), td:nth-child(3), th:nth-child(4), td:nth-child(4) { display:none; }
-  }
+:root{--bg:#f6f7fb;--panel:#fff;--line:#e5e7eb;--text:#111827;--muted:#64748b;--accent:#2563eb;--accent2:#1d4ed8;--danger:#dc2626;--sidebar:252px;--shadow:0 8px 30px rgba(15,23,42,.06)}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic",sans-serif;background:var(--bg);color:var(--text)}button,input{font:inherit}button{cursor:pointer}
+.app{min-height:100vh;display:grid;grid-template-columns:var(--sidebar) 1fr}.sidebar{background:#0f172a;color:#cbd5e1;padding:22px 14px;display:flex;flex-direction:column;gap:18px}.brand{display:flex;align-items:center;gap:12px;padding:4px 10px 18px;color:#fff}.logo{width:38px;height:38px;border-radius:11px;background:#2563eb;display:grid;place-items:center;font-weight:800}.brand b{font-size:18px}.brand small{display:block;color:#94a3b8;font-size:11px;margin-top:2px}
+.nav{display:grid;gap:5px}.nav button{border:0;background:transparent;color:#cbd5e1;text-align:left;padding:12px 12px;border-radius:10px}.nav button:hover,.nav button.active{background:rgba(255,255,255,.08);color:#fff}.sidebar-foot{margin-top:auto}.storage{padding:14px;border:1px solid rgba(255,255,255,.09);border-radius:12px;background:rgba(255,255,255,.03)}.storage .label{font-size:11px;color:#94a3b8}.bar{height:7px;background:rgba(255,255,255,.1);border-radius:999px;overflow:hidden;margin:9px 0}.bar span{display:block;height:100%;width:0;background:#60a5fa}.storage strong{font-size:12px;color:#e2e8f0}
+.main{min-width:0}.topbar{height:76px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 28px;gap:14px}.search{max-width:580px;flex:1;position:relative}.search span{position:absolute;left:14px;top:10px;color:#94a3b8}.search input{width:100%;border:1px solid var(--line);background:#f8fafc;border-radius:11px;padding:11px 14px 11px 39px;outline:none}.search input:focus{background:#fff;border-color:#bfdbfe;box-shadow:0 0 0 3px rgba(37,99,235,.08)}.top-actions{margin-left:auto;display:flex;gap:8px}.btn{border:1px solid var(--line);background:#fff;padding:10px 13px;border-radius:10px}.btn:hover{background:#f8fafc}.btn.primary{border-color:var(--accent);background:var(--accent);color:#fff;font-weight:700}.btn.primary:hover{background:var(--accent2)}
+.content{padding:28px}.hero{display:flex;justify-content:space-between;align-items:end;gap:20px;margin-bottom:20px}.hero h1{margin:0 0 4px;font-size:29px;letter-spacing:-.03em}.hero p{margin:0;color:var(--muted);font-size:13px}.stats{display:flex;gap:10px}.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 13px;min-width:108px}.stat small{display:block;color:var(--muted);font-size:11px}.stat b{font-size:15px}
+.drop{background:#fff;border:1.5px dashed #cbd5e1;border-radius:16px;padding:27px 18px;text-align:center;transition:.16s;margin-bottom:20px}.drop.drag{border-color:#60a5fa;background:#eff6ff}.drop .cloud{font-size:30px}.drop b{display:block;margin-top:7px}.drop small{display:block;color:var(--muted);margin-top:5px}.progress{height:7px;max-width:620px;margin:14px auto 0;background:#e2e8f0;border-radius:999px;overflow:hidden;display:none}.progress span{display:block;width:0;height:100%;background:var(--accent);transition:width .15s}
+.toolbar{background:#fff;border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0;padding:12px 14px;display:flex;gap:8px;align-items:center}.toolbar .count{color:var(--muted);font-size:12px}.toolbar select{margin-left:auto;border:1px solid var(--line);padding:8px;border-radius:8px;background:#fff}.table{background:#fff;border:1px solid var(--line);border-radius:0 0 14px 14px;overflow:hidden}.row{display:grid;grid-template-columns:minmax(250px,1fr) 120px 175px 170px;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid #eef2f7}.row:last-child{border-bottom:0}.head{background:#fafafa;color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:.04em}.name{display:flex;align-items:center;gap:11px;min-width:0}.icon{width:36px;height:36px;border-radius:9px;background:#f1f5f9;display:grid;place-items:center;flex:none}.name span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.muted{color:var(--muted);font-size:12px}.actions{display:flex;justify-content:flex-end;gap:6px}.actions button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 9px;font-size:12px}.actions button:hover{background:#f8fafc}.actions .danger{color:var(--danger)}.empty{text-align:center;padding:70px 20px;color:var(--muted)}.empty .big{font-size:42px;margin-bottom:8px}.loading{padding:30px;text-align:center;color:var(--muted)}
+.toast{position:fixed;right:22px;bottom:22px;background:#0f172a;color:#fff;padding:11px 14px;border-radius:10px;box-shadow:var(--shadow);opacity:0;transform:translateY(10px);pointer-events:none;transition:.18s;z-index:10}.toast.show{opacity:1;transform:none}
+.modal{position:fixed;inset:0;background:rgba(15,23,42,.46);display:none;place-items:center;padding:20px;z-index:20}.modal.show{display:grid}.dialog{width:min(480px,100%);background:#fff;border-radius:16px;padding:20px;box-shadow:0 20px 60px rgba(15,23,42,.2)}.dialog h3{margin:0 0 8px}.dialog p{color:var(--muted);font-size:13px}.dialog input{width:100%;padding:11px;border:1px solid var(--line);border-radius:9px;margin:8px 0 14px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+@media(max-width:980px){.app{grid-template-columns:72px 1fr}.sidebar{padding:18px 8px}.brand{justify-content:center;padding:0 0 18px}.brand div:last-child,.nav span,.sidebar-foot{display:none}.nav button{text-align:center;font-size:18px}.topbar{padding:0 14px}.content{padding:18px}.hero{align-items:start;flex-direction:column}.stats{width:100%}.stat{flex:1}}
+@media(max-width:700px){.head{display:none}.row{grid-template-columns:1fr auto;padding:12px}.row>div:nth-child(2),.row>div:nth-child(3){display:none}.actions{justify-content:flex-end}.actions button{padding:7px 8px}.search{max-width:none}.top-actions .ghost{display:none}.content{padding:14px}}
 </style>
 </head>
 <body>
 <div class="app">
-  <aside>
-    <div class="brand"><div class="brand-icon">N</div><span>My NAS</span></div>
-    <nav>
-      <button class="active"><span>📁　내 파일</span></button>
-      <button><span>🕘　최근 파일</span></button>
-      <button><span>🔗　공유 링크</span></button>
-    </nav>
-    <div class="side-bottom">
-      <div class="storage-box">
-        <div class="storage-title">사용 중인 저장 공간</div>
-        <div class="storage-bar"><span id="storageFill"></span></div>
-        <div class="storage-text" id="storageText">불러오는 중...</div>
-      </div>
-    </div>
-  </aside>
-
-  <main>
-    <header>
-      <div class="search"><span class="search-icon">⌕</span><input id="search" placeholder="파일 검색..." /></div>
-      <button class="upload-btn" id="uploadButton">＋ 업로드</button>
-      <input type="file" id="fileInput" hidden />
-    </header>
-
-    <section class="content">
-      <div class="topline">
-        <div class="title"><h1>내 파일</h1><p id="summary">파일을 불러오는 중...</p></div>
-        <div class="view-actions"><button class="icon-btn active" title="목록">☷</button><button class="icon-btn" title="새로고침" id="refresh">↻</button></div>
-      </div>
-
-      <div class="dropzone" id="dropzone">
-        <strong>파일을 이곳에 드래그 앤 드롭</strong>
-        <div>또는 오른쪽 위의 업로드 버튼으로 파일을 선택하세요</div>
-        <div class="progress" id="progress"><span></span></div>
-      </div>
-
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>이름</th><th>크기</th><th>수정 날짜</th><th></th></tr></thead>
-          <tbody id="fileTable"></tbody>
-        </table>
-        <div class="empty" id="empty" hidden><div class="big">📂</div>파일이 없습니다.</div>
-      </div>
-    </section>
-  </main>
+<aside class="sidebar">
+  <div class="brand"><div class="logo">N</div><div><b>Redplane NAS</b><small>Personal Cloud Storage</small></div></div>
+  <nav class="nav"><button class="active"><span>📁　내 파일</span></button><button><span>🕘　최근 파일</span></button><button id="aboutBtn"><span>ⓘ　서버 정보</span></button></nav>
+  <div class="sidebar-foot"><div class="storage"><div class="label">저장 공간</div><div class="bar"><span id="storageBar"></span></div><strong id="storageText">불러오는 중...</strong></div></div>
+</aside>
+<main class="main">
+  <header class="topbar"><div class="search"><span>⌕</span><input id="search" placeholder="파일 이름 검색..."></div><div class="top-actions"><button class="btn ghost" id="refresh">↻ 새로고침</button><button class="btn primary" id="uploadBtn">＋ 업로드</button><input id="fileInput" type="file" hidden></div></header>
+  <section class="content">
+    <div class="hero"><div><h1>내 파일</h1><p>파일을 안전하게 저장하고 어디서든 공유하세요.</p></div><div class="stats"><div class="stat"><small>파일</small><b id="fileCount">-</b></div><div class="stat"><small>사용량</small><b id="usedSize">-</b></div></div></div>
+    <div class="drop" id="drop"><div class="cloud">☁️</div><b>파일을 여기로 끌어다 놓으세요</b><small>또는 오른쪽 위의 업로드 버튼을 사용하세요.</small><div class="progress" id="progress"><span></span></div></div>
+    <div class="toolbar"><span class="count" id="resultCount">불러오는 중...</span><select id="sort"><option value="updated">최근 수정순</option><option value="name">이름순</option><option value="size">크기순</option></select></div>
+    <div class="table" id="table"><div class="loading">파일 목록을 불러오는 중...</div></div>
+  </section>
+</main>
 </div>
 <div class="toast" id="toast"></div>
-
+<div class="modal" id="keyModal"><div class="dialog"><h3>관리자 인증</h3><p>서버에서 ADMIN_KEY를 사용하도록 설정되어 있습니다.</p><input id="keyInput" type="password" placeholder="관리자 키"><div class="dialog-actions"><button class="btn" id="cancelKey">취소</button><button class="btn primary" id="saveKey">확인</button></div></div></div>
+<div class="modal" id="aboutModal"><div class="dialog"><h3>Redplane NAS</h3><p id="aboutText">서버 정보를 불러오는 중...</p><div class="dialog-actions"><button class="btn" id="closeAbout">닫기</button></div></div></div>
 <script>
-const fileInput = document.getElementById('fileInput');
-const uploadButton = document.getElementById('uploadButton');
-const dropzone = document.getElementById('dropzone');
-const fileTable = document.getElementById('fileTable');
-const empty = document.getElementById('empty');
-const search = document.getElementById('search');
-const summary = document.getElementById('summary');
-const storageText = document.getElementById('storageText');
-const storageFill = document.getElementById('storageFill');
-const progress = document.getElementById('progress');
-const progressBar = progress.querySelector('span');
-const toast = document.getElementById('toast');
-let files = [];
-
-const fmtSize = (n) => {
-  if (n < 1024) return `${n} B`;
-  const units = ['KB','MB','GB','TB'];
-  let i = -1; let value = n;
-  do { value /= 1024; i++; } while (value >= 1024 && i < units.length - 1);
-  return `${value.toFixed(value >= 10 ? 1 : 2)} ${units[i]}`;
-};
-const iconFor = (name) => {
-  const ext = name.split('.').pop().toLowerCase();
-  if (['jpg','jpeg','png','gif','webp','svg'].includes(ext)) return '🖼️';
-  if (['mp4','mkv','avi','mov','webm'].includes(ext)) return '🎬';
-  if (['mp3','wav','flac','m4a'].includes(ext)) return '🎵';
-  if (['zip','7z','rar','tar','gz'].includes(ext)) return '🗜️';
-  if (['pdf'].includes(ext)) return '📕';
-  if (['doc','docx','txt','md'].includes(ext)) return '📄';
-  if (['xls','xlsx','csv'].includes(ext)) return '📊';
-  return '📦';
-};
-const esc = (s) => s.replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
-function showToast(msg) { toast.textContent = msg; toast.classList.add('show'); setTimeout(() => toast.classList.remove('show'), 1800); }
-function render() {
-  const q = search.value.trim().toLowerCase();
-  const filtered = files.filter(f => f.name.toLowerCase().includes(q));
-  fileTable.innerHTML = filtered.map(f => `
-    <tr>
-      <td><div class="name-cell"><div class="file-icon">${iconFor(esc(f.name))}</div><div class="name-text" title="${esc(f.name)}">${esc(f.name)}</div></div></td>
-      <td class="muted">${fmtSize(f.size)}</td>
-      <td class="muted">${new Date(f.updatedAt).toLocaleString('ko-KR')}</td>
-      <td><div class="actions">
-        <button class="action" onclick="downloadFile('${f.id}')">다운로드</button>
-        <button class="action" onclick="shareFile('${f.id}')">공유</button>
-        <button class="action danger" onclick="deleteFile('${f.id}')">삭제</button>
-      </div></td>
-    </tr>`).join('');
-  empty.hidden = filtered.length !== 0;
-  summary.textContent = `${files.length}개 파일 · ${fmtSize(files.reduce((a, f) => a + f.size, 0))}`;
-}
-async function loadFiles() {
-  const res = await fetch('/api/files');
-  const data = await res.json();
-  files = data.files;
-  render();
-  storageText.textContent = `${fmtSize(data.totalSize)} 사용 중`;
-  // 서버 용량 한도를 모르므로 막대는 시각적인 표시로만 사용
-  const percent = Math.min(100, data.totalSize / (100 * 1024 * 1024 * 1024) * 100);
-  storageFill.style.width = `${Math.max(1, percent)}%`;
-}
-async function upload(file) {
-  if (!file) return;
-  progress.style.display = 'block'; progressBar.style.width = '20%';
-  const form = new FormData(); form.append('file', file);
-  try {
-    const res = await fetch('/upload', { method:'POST', body:form });
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || '업로드 실패');
-    progressBar.style.width = '100%';
-    showToast('업로드 완료');
-    await loadFiles();
-  } catch (e) { showToast(e.message); }
-  setTimeout(() => { progress.style.display='none'; progressBar.style.width='0'; }, 350);
-}
-function downloadFile(id) { window.location.href = `/f/${id}`; }
-async function shareFile(id) {
-  const file = files.find(f => f.id === id); if (!file) return;
-  try { await navigator.clipboard.writeText(file.url); showToast('공유 링크를 복사했습니다.'); }
-  catch { prompt('공유 링크', file.url); }
-}
-async function deleteFile(id) {
-  const file = files.find(f => f.id === id); if (!file) return;
-  if (!confirm(`"${file.name}"을(를) 삭제할까요?`)) return;
-  const res = await fetch(`/api/files/${id}`, { method:'DELETE' });
-  if (res.ok) { showToast('삭제 완료'); await loadFiles(); }
-  else showToast('삭제에 실패했습니다.');
-}
-uploadButton.onclick = () => fileInput.click();
-fileInput.onchange = () => upload(fileInput.files[0]);
-dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('drag'); };
-dropzone.ondragleave = () => dropzone.classList.remove('drag');
-dropzone.ondrop = (e) => { e.preventDefault(); dropzone.classList.remove('drag'); upload(e.dataTransfer.files[0]); };
-search.oninput = render;
-document.getElementById('refresh').onclick = loadFiles;
-loadFiles().catch(() => { summary.textContent='서버 연결 실패'; });
+const $=id=>document.getElementById(id);let files=[];let cfg=null;let adminKey=localStorage.getItem('nas_admin_key')||'';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=n=>{n=Number(n)||0;if(n<1024)return n+' B';const u=['KB','MB','GB','TB'];let i=-1,v=n;do{v/=1024;i++}while(v>=1024&&i<u.length-1);return v.toFixed(v>=10?1:2)+' '+u[i]};
+const ext=n=>(String(n).split('.').pop()||'').toLowerCase();
+const icon=n=>{const e=ext(n);if(['jpg','jpeg','png','gif','webp','svg','bmp'].includes(e))return'🖼️';if(['mp4','mkv','avi','mov','webm'].includes(e))return'🎬';if(['mp3','wav','flac','m4a','ogg'].includes(e))return'🎵';if(['zip','7z','rar','tar','gz'].includes(e))return'🗜️';if(e==='pdf')return'📕';if(['doc','docx','txt','md'].includes(e))return'📄';if(['xls','xlsx','csv'].includes(e))return'📊';return'📦'};
+function toast(msg){$('toast').textContent=msg;$('toast').classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>$('toast').classList.remove('show'),2200)}
+function needsAuth(){return cfg&&cfg.authRequired}function authHeaders(){return adminKey?{'x-admin-key':adminKey}:{}}function apiFetch(url,opt={}){opt.headers={...(opt.headers||{}),...authHeaders()};return fetch(url,opt)}
+async function init(){try{cfg=await (await fetch('/api/config')).json();await load()}catch(e){$('table').innerHTML='<div class="empty"><div class="big">⚠️</div>서버에 연결할 수 없습니다.</div>'}}
+async function load(){if(needsAuth()&&!adminKey)return showKey();const r=await apiFetch('/api/files');if(r.status===401){adminKey='';localStorage.removeItem('nas_admin_key');return showKey()}if(!r.ok)throw Error('목록을 불러오지 못했습니다.');const d=await r.json();files=d.files||[];$('fileCount').textContent=d.totalFiles??files.length;$('usedSize').textContent=fmt(d.usedBytes);$('storageText').textContent=cfg.storageLimit?`${fmt(d.usedBytes)} / ${fmt(cfg.storageLimit)}`:`${fmt(d.usedBytes)} 사용 중`;$('storageBar').style.width=cfg.storageLimit?Math.min(100,d.usedBytes/cfg.storageLimit*100)+'%':(files.length?Math.min(100,d.usedBytes/(100*1024**3)*100):0)+'%';render()}
+function render(){const q=$('search').value.trim().toLowerCase();let list=files.filter(f=>f.name.toLowerCase().includes(q));const s=$('sort').value;if(s==='name')list.sort((a,b)=>a.name.localeCompare(b.name,'ko'));if(s==='size')list.sort((a,b)=>b.size-a.size);if(s==='updated')list.sort((a,b)=>new Date(b.updatedAt)-new Date(a.updatedAt));$('resultCount').textContent=`${list.length}개 파일${q?' · 검색 결과':''}`;if(!list.length){$('table').innerHTML='<div class="empty"><div class="big">📂</div>파일이 없습니다.</div>';return}const rows=list.map(f=>`<div class="row"><div class="name"><div class="icon">${icon(f.name)}</div><span title="${esc(f.name)}">${esc(f.name)}</span></div><div class="muted">${fmt(f.size)}</div><div class="muted">${new Date(f.updatedAt).toLocaleString('ko-KR')}</div><div class="actions"><button data-action="download" data-id="${esc(f.id)}">다운로드</button><button data-action="share" data-id="${esc(f.id)}">공유</button><button class="danger" data-action="delete" data-id="${esc(f.id)}">삭제</button></div></div>`);$('table').innerHTML='<div class="row head"><div>이름</div><div>크기</div><div>수정 날짜</div><div></div></div>'+rows.join('')}
+function showKey(){$('keyModal').classList.add('show');$('keyInput').focus()}
+$('saveKey').onclick=async()=>{const k=$('keyInput').value.trim();if(!k)return toast('관리자 키를 입력하세요.');adminKey=k;localStorage.setItem('nas_admin_key',k);$('keyModal').classList.remove('show');try{await load()}catch(e){toast(e.message)}};$('cancelKey').onclick=()=>{$('keyModal').classList.remove('show')};
+$('uploadBtn').onclick=()=>$('fileInput').click();$('fileInput').onchange=()=>upload($('fileInput').files[0]);$('refresh').onclick=()=>load();$('search').oninput=render;$('sort').onchange=render;
+$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('drag')};$('drop').ondragleave=()=>$('drop').classList.remove('drag');$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('drag');upload(e.dataTransfer.files[0])};
+async function upload(file){if(!file)return;if(needsAuth()&&!adminKey)return showKey();const p=$('progress'),bar=p.querySelector('span');p.style.display='block';bar.style.width='1%';const xhr=new XMLHttpRequest();xhr.open('POST','/api/upload');if(adminKey)xhr.setRequestHeader('x-admin-key',adminKey);xhr.upload.onprogress=e=>{if(e.lengthComputable)bar.style.width=e.loaded/e.total*100+'%'};xhr.onload=async()=>{p.style.display='none';bar.style.width='0';let d={};try{d=JSON.parse(xhr.responseText||'{}')}catch{}if(xhr.status===401){adminKey='';localStorage.removeItem('nas_admin_key');return showKey()}if(xhr.status<200||xhr.status>=300)return toast(d.error||'업로드에 실패했습니다.');toast('업로드 완료');$('fileInput').value='';await load()};xhr.onerror=()=>{p.style.display='none';bar.style.width='0';toast('네트워크 오류로 업로드에 실패했습니다.')};const form=new FormData();form.append('file',file);xhr.send(form)}
+$('table').onclick=async e=>{const b=e.target.closest('button[data-action]');if(!b)return;const id=b.dataset.id;const f=files.find(x=>x.id===id);if(!f)return;if(b.dataset.action==='download')return location.href='/f/'+encodeURIComponent(id);if(b.dataset.action==='share'){const url=f.url;try{await navigator.clipboard.writeText(url);toast('공유 링크를 복사했습니다.')}catch{prompt('공유 링크',url)}return}if(b.dataset.action==='delete'){if(!confirm(`"${f.name}"을 삭제하시겠습니까?`))return;const r=await apiFetch('/api/files/'+encodeURIComponent(id),{method:'DELETE'});if(r.status===401){adminKey='';localStorage.removeItem('nas_admin_key');return showKey()}const d=await r.json().catch(()=>({}));if(!r.ok)return toast(d.error||'삭제에 실패했습니다.');toast('삭제 완료');await load()}};
+$('aboutBtn').onclick=async()=>{try{const d=await (await fetch('/api/config')).json();$('aboutText').textContent=`공개 주소: ${d.publicUrl} · 최대 파일 크기: ${fmt(d.maxFileSize)} · ${d.storageLimit?'저장 공간 제한: '+fmt(d.storageLimit):'저장 공간 제한 없음'}`;$('aboutModal').classList.add('show')}catch{toast('서버 정보를 불러오지 못했습니다.')}};$('closeAbout').onclick=()=>$('aboutModal').classList.remove('show');
+init();
 </script>
 </body>
 </html>
