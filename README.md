@@ -1,21 +1,22 @@
-# Redplane NAS
+# Redplane NAS — YouTube Edition
 
-`redplane.kro.kr`에서 사용할 수 있는 개인용 NAS / 파일 공유 서버입니다.
+`redplane.kro.kr`에서 사용할 수 있는 개인용 NAS / 파일 공유 서버의 실험 브랜치입니다.
 
 ## 기능
 
-- 파일 업로드
-- 드래그 앤 드롭 업로드
-- 업로드 진행률 표시
-- 파일 검색
-- 이름 / 크기 / 최근 수정순 정렬
-- 파일 다운로드
-- 공유 링크 복사
-- 파일 삭제
+- 파일 업로드 / 드래그 앤 드롭
+- 업로드 진행률, 속도, 예상 남은 시간 표시
+- 파일 검색 및 정렬
+- 최근 7일 파일 보기
+- 공개 공유 페이지
+- VRChat용 직접 미디어 URL
+- 파일 다운로드 / 삭제
 - 저장 공간 사용량 표시
-- 반응형 모바일 UI
+- 반응형 웹 UI
 - 선택적인 `ADMIN_KEY` 보호
 - Caddy 리버스 프록시를 통한 HTTPS
+- **YouTube URL → 서버 다운로드 → NAS 저장**
+- YouTube 가져오기 작업의 진행률 / 속도 / ETA 표시
 
 ## 구조
 
@@ -28,7 +29,7 @@ Internet
   -> uploads/
 ```
 
-## 서버 실행
+## 기본 실행
 
 Node.js 18 이상이 필요합니다.
 
@@ -37,7 +38,36 @@ npm install
 npm start
 ```
 
-기본 포트는 `3000`입니다.
+Windows에서는 `start-nas-youtube.bat`을 더블클릭하여 Node.js NAS와 Caddy를 함께 실행할 수 있습니다.
+
+## YouTube 가져오기 준비
+
+서버 PC에 다음 두 프로그램이 PATH에 있어야 합니다.
+
+```text
+yt-dlp.exe
+ffmpeg.exe
+```
+
+또는 `start-nas-youtube.bat`과 같은 폴더에 두면 됩니다.
+
+`.env.example`에서 필요하면 다음 값을 설정할 수 있습니다.
+
+```text
+YTDLP_BIN=yt-dlp.exe
+FFMPEG_BIN=ffmpeg
+MAX_YOUTUBE_JOBS=1
+YOUTUBE_COOKIES_FILE=
+YOUTUBE_EXTRACTOR_ARGS=
+```
+
+브라우저에서 YouTube URL을 붙여 넣고 `가져오기`를 누르면 서버가 비동기 작업으로 다운로드합니다. 완료되면 일반 공유 링크와 VRChat 직접 재생 링크가 생성됩니다.
+
+## YouTube 관련 주의
+
+YouTube의 현재 다운로드 정책은 계속 변경되고 있습니다. yt-dlp 공식 문서에 따르면 일부 YouTube 클라이언트/요청에는 PO Token이 필요할 수 있고, 이에 따라 일부 영상이나 형식은 추가 설정 없이 다운로드되지 않을 수 있습니다.
+
+이 기능은 사용자가 다운로드 및 저장할 권리가 있는 콘텐츠를 대상으로 사용하는 것을 전제로 합니다.
 
 ## 환경설정
 
@@ -50,15 +80,21 @@ UPLOAD_DIR=./uploads
 MAX_FILE_SIZE=21474836480
 STORAGE_LIMIT=0
 ADMIN_KEY=
+
+YTDLP_BIN=yt-dlp.exe
+FFMPEG_BIN=ffmpeg
+MAX_YOUTUBE_JOBS=1
+YOUTUBE_COOKIES_FILE=
+YOUTUBE_EXTRACTOR_ARGS=
 ```
 
 `.env`는 Git에 커밋하지 마세요.
 
-`ADMIN_KEY`를 설정하면 파일 목록 조회, 업로드, 삭제에 관리자 키가 필요합니다. 웹 페이지에서 한 번 입력하면 브라우저의 localStorage에 저장됩니다.
+`ADMIN_KEY`를 설정하면 파일 목록 조회, 업로드, 삭제 및 YouTube 가져오기에 관리자 키가 필요합니다.
 
 ## Caddy
 
-저장소의 `Caddyfile`을 Caddy 설정으로 사용합니다.
+저장소의 `Caddyfile`을 사용합니다.
 
 ```text
 redplane.kro.kr {
@@ -67,24 +103,27 @@ redplane.kro.kr {
 }
 ```
 
-공유기에서는 다음 포트를 NAS PC로 전달해야 합니다.
+공유기에서는 다음 포트를 NAS PC로 전달합니다.
 
 ```text
 TCP 80  -> 192.168.0.175:80
 TCP 443 -> 192.168.0.175:443
 ```
 
-Caddy가 80/443을 직접 받아 HTTPS 인증서를 자동으로 관리합니다.
+## API
+
+- `GET /api/config` 서버 설정
+- `GET /api/files` 파일 목록
+- `POST /api/upload` 파일 업로드
+- `POST /api/youtube/import` YouTube 가져오기 작업 시작
+- `GET /api/youtube/jobs/:id` YouTube 작업 상태
+- `GET /api/share/:id` 공개 공유 메타데이터
+- `GET /f/:id` 공개 공유 페이지
+- `GET /v/:id/:filename` 직접 미디어 스트리밍
+- `GET /download/:id` 파일 다운로드
+- `DELETE /api/files/:id` 파일 삭제
+- `GET /api/health` 헬스 체크
 
 ## 데이터
 
-실제 업로드 파일은 `uploads/`에 저장됩니다. 이 디렉터리는 Git에 올라가지 않도록 `.gitignore`에 등록되어 있습니다.
-
-## API
-
-- `GET /api/config` 서버 공개 설정 조회
-- `GET /api/files` 파일 목록
-- `POST /api/upload` 파일 업로드 (`multipart/form-data`, field: `file`)
-- `GET /f/:id` 공유/다운로드 링크
-- `DELETE /api/files/:id` 파일 삭제
-- `GET /api/health` 헬스 체크
+실제 파일은 `uploads/`에 저장되며 Git에는 올라가지 않습니다. YouTube 임시 파일도 `uploads/.youtube-tmp/` 아래에 생성되고 작업 완료 후 정리됩니다.
