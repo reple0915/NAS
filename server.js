@@ -4,96 +4,143 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 
-const PORT = process.env.PORT || 3000;
-const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
-const UPLOAD_DIR = path.join(__dirname, 'uploads');
-
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
-
 const app = express();
-// Caddy/Nginx 같은 리버스 프록시 뒤에서 HTTPS를 올바르게 인식하도록 설정
+const PORT = Number.parseInt(process.env.PORT || '3000', 10);
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://redplane.kro.kr').replace(/\/$/, '');
+const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, 'uploads'));
+const MAX_FILE_SIZE = Number.parseInt(process.env.MAX_FILE_SIZE || String(20 * 1024 * 1024 * 1024), 10);
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const STORAGE_LIMIT = Number.parseInt(process.env.STORAGE_LIMIT || '0', 10);
+
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOAD_DIR),
-  filename: (req, file, cb) => {
-    const id = crypto.randomBytes(6).toString('hex');
-    const safeOriginal = file.originalname.replace(/[/\\]/g, '_');
-    cb(null, `${id}__${safeOriginal}`);
-  }
-});
-
-const upload = multer({ storage });
-app.use(express.static(path.join(__dirname, 'public')));
-
-function getPublicBaseUrl(req) {
-  return PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+function requireAdmin(req, res, next) {
+  if (!ADMIN_KEY) return next();
+  const key = req.get('x-admin-key') || req.query.key || '';
+  if (key !== ADMIN_KEY) return res.status(401).json({ error: '관리자 인증이 필요합니다.' });
+  next();
 }
 
-function listFiles(req) {
-  return fs.readdirSync(UPLOAD_DIR)
-    .filter((name) => name.includes('__'))
-    .map((name) => {
-      const split = name.indexOf('__');
-      const id = name.slice(0, split);
-      const originalName = name.slice(split + 2);
-      const stat = fs.statSync(path.join(UPLOAD_DIR, name));
+function sanitizeOriginalName(name) {
+  const cleaned = String(name || 'file')
+    .replace(/[\\/]/g, '_')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
+  return cleaned.slice(0, 240) || 'file';
+}
+
+function makeId() {
+  return crypto.randomBytes(9).toString('base64url');
+}
+
+function parseStoredName(storedName) {
+  const marker = storedName.indexOf('__');
+  if (marker <= 0) return null;
+  return { id: storedName.slice(0, marker), name: storedName.slice(marker + 2) };
+}
+
+function getFiles() {
+  return fs.readdirSync(UPLOAD_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const parsed = parseStoredName(entry.name);
+      if (!parsed) return null;
+      const fullPath = path.join(UPLOAD_DIR, entry.name);
+      const stat = fs.statSync(fullPath);
       return {
-        id,
-        name: originalName,
+        id: parsed.id,
+        name: parsed.name,
         size: stat.size,
+        createdAt: stat.birthtime.toISOString(),
         updatedAt: stat.mtime.toISOString(),
-        url: `${getPublicBaseUrl(req)}/f/${id}`
+        url: `${PUBLIC_URL}/f/${encodeURIComponent(parsed.id)}`
       };
     })
+    .filter(Boolean)
     .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
-app.get('/api/files', (req, res) => {
-  const files = listFiles(req);
-  const totalSize = files.reduce((sum, file) => sum + file.size, 0);
-  res.json({ files, totalSize });
+function findStoredFile(id) {
+  if (!/^[A-Za-z0-9_-]{8,32}$/.test(id)) return null;
+  const prefix = `${id}__`;
+  const match = fs.readdirSync(UPLOAD_DIR, { withFileTypes: true })
+    .find((entry) => entry.isFile() && entry.name.startsWith(prefix));
+  return match ? path.join(UPLOAD_DIR, match.name) : null;
+}
+
+function totalBytes() {
+  return getFiles().reduce((sum, file) => sum + file.size, 0);
+}
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+  filename: (_req, file, cb) => cb(null, `${makeId()}__${sanitizeOriginalName(file.originalname)}`)
 });
 
-app.post('/upload', upload.single('file'), (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({ error: '파일이 없습니다.' });
-  }
+const upload = multer({
+  storage,
+  limits: { fileSize: MAX_FILE_SIZE, files: 1 }
+});
 
-  const id = req.file.filename.split('__')[0];
-  const url = `${getPublicBaseUrl(req)}/f/${id}`;
-  res.json({
-    url,
-    id,
-    name: req.file.originalname,
-    size: req.file.size
+app.get('/api/config', (_req, res) => {
+  res.json({ publicUrl: PUBLIC_URL, authRequired: Boolean(ADMIN_KEY), maxFileSize: MAX_FILE_SIZE, storageLimit: STORAGE_LIMIT });
+});
+
+app.get('/api/files', requireAdmin, (_req, res) => {
+  const files = getFiles();
+  const usedBytes = files.reduce((sum, file) => sum + file.size, 0);
+  res.json({ files, usedBytes, totalFiles: files.length, storageLimit: STORAGE_LIMIT });
+});
+
+app.post('/api/upload', requireAdmin, (req, res) => {
+  const currentUsed = totalBytes();
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: `파일 크기 제한(${MAX_FILE_SIZE} bytes)을 초과했습니다.` });
+      return res.status(400).json({ error: err.message || '업로드에 실패했습니다.' });
+    }
+    if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
+
+    if (STORAGE_LIMIT > 0 && currentUsed + req.file.size > STORAGE_LIMIT) {
+      fs.unlink(req.file.path, () => {});
+      return res.status(413).json({ error: '저장 공간이 부족합니다.' });
+    }
+
+    const id = req.file.filename.split('__')[0];
+    res.status(201).json({ id, name: req.file.originalname, size: req.file.size, url: `${PUBLIC_URL}/f/${encodeURIComponent(id)}` });
   });
 });
 
 app.get('/f/:id', (req, res) => {
-  const { id } = req.params;
-  const files = fs.readdirSync(UPLOAD_DIR);
-  const match = files.find((f) => f.startsWith(id + '__'));
-  if (!match) return res.status(404).send('파일을 찾을 수 없습니다.');
-
-  const originalName = match.slice(id.length + 2);
-  res.download(path.join(UPLOAD_DIR, match), originalName);
+  const filePath = findStoredFile(req.params.id);
+  if (!filePath) return res.status(404).send('파일을 찾을 수 없습니다.');
+  const parsed = parseStoredName(path.basename(filePath));
+  if (!parsed) return res.status(404).send('파일을 찾을 수 없습니다.');
+  res.download(filePath, parsed.name, { dotfiles: 'deny' });
 });
 
-app.delete('/api/files/:id', (req, res) => {
-  const { id } = req.params;
-  const files = fs.readdirSync(UPLOAD_DIR);
-  const match = files.find((f) => f.startsWith(id + '__'));
+app.delete('/api/files/:id', requireAdmin, (req, res) => {
+  const filePath = findStoredFile(req.params.id);
+  if (!filePath) return res.status(404).json({ error: '파일을 찾을 수 없습니다.' });
+  fs.unlink(filePath, (err) => {
+    if (err) return res.status(500).json({ error: '파일 삭제에 실패했습니다.' });
+    res.json({ ok: true });
+  });
+});
 
-  if (!match) return res.status(404).json({ error: '파일을 찾을 수 없습니다.' });
-  fs.unlinkSync(path.join(UPLOAD_DIR, match));
-  res.json({ ok: true });
+app.get('/api/health', (_req, res) => res.json({ ok: true, uptime: process.uptime() }));
+
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+app.use((err, _req, res, _next) => {
+  console.error(err);
+  res.status(500).json({ error: '서버 오류가 발생했습니다.' });
 });
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`NAS 파일 서버 실행: http://0.0.0.0:${PORT}`);
-  if (PUBLIC_URL) console.log(`공유 링크 기준 주소: ${PUBLIC_URL}`);
+  console.log(`NAS server listening on 0.0.0.0:${PORT}`);
+  console.log(`Public URL: ${PUBLIC_URL}`);
 });
