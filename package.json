@@ -1,0 +1,13 @@
+{
+  "name": "file-link-server",
+  "version": "1.0.0",
+  "description": "파일을 업로드하면 접속 링크를 생성해주는 로컬 서버",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "multer": "^1.4.5-lts.1"
+  }
+}
