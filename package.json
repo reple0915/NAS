@@ -1,8 +1,8 @@
 {
-  "name": "redplane-nas",
-  "version": "2.0.0",
+  "name": "redplane-nas-youtube",
+  "version": "3.0.0-youtube",
   "private": true,
-  "description": "A lightweight personal NAS and file sharing server",
+  "description": "Redplane NAS with YouTube import support",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
