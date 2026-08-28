@@ -13,6 +13,8 @@ if (!fs.existsSync(UPLOAD_DIR)) {
 }
 
 const app = express();
+// Caddy/Nginx 같은 리버스 프록시 뒤에서 HTTPS를 올바르게 인식하도록 설정
+app.set('trust proxy', 1);
 app.use(express.json());
 
 const storage = multer.diskStorage({
