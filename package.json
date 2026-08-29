@@ -1,8 +1,8 @@
 {
-  "name": "redplane-nas-youtube",
+  "name": "youtube-link-converter",
   "version": "3.0.0-youtube",
   "private": true,
-  "description": "Redplane NAS with YouTube import support",
+  "description": "YouTube Link Converter with YouTube import support",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

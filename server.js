@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const express = require('express');
 const multer = require('multer');
 
@@ -27,8 +27,16 @@ const TEMP_DIR = path.join(UPLOAD_DIR, '.youtube-tmp');
 const MAX_FILE_SIZE = Number.parseInt(process.env.MAX_FILE_SIZE || String(20 * 1024 * 1024 * 1024), 10);
 const STORAGE_LIMIT = Number.parseInt(process.env.STORAGE_LIMIT || '0', 10);
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const LOGIN_USER = process.env.LOGIN_USER || 'kmin0915';
+const LOGIN_PASS = process.env.LOGIN_PASS || '@kmin0915';
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const COOKIE_NAME = 'nas_session';
 const YTDLP_BIN = process.env.YTDLP_BIN || (process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
 const FFMPEG_BIN = process.env.FFMPEG_BIN || 'ffmpeg';
+// yt-dlp의 --ffmpeg-location은 버전에 따라 "실행 파일 경로" 또는 "실행 파일이 있는 폴더"를 요구함.
+// 절대/상대 경로로 지정된 경우(파일명이 아닌 경로 구분자가 포함된 경우) 폴더 경로를 넘겨 호환성을 높임.
+const FFMPEG_LOCATION = (FFMPEG_BIN.includes('/') || FFMPEG_BIN.includes('\\')) ? path.dirname(FFMPEG_BIN) : FFMPEG_BIN;
 const YOUTUBE_COOKIES_FILE = process.env.YOUTUBE_COOKIES_FILE || '';
 const YOUTUBE_EXTRACTOR_ARGS = process.env.YOUTUBE_EXTRACTOR_ARGS || '';
 const MAX_YOUTUBE_JOBS = Math.max(1, Number.parseInt(process.env.MAX_YOUTUBE_JOBS || '1', 10));
@@ -43,6 +51,46 @@ app.use(express.json({ limit: '1mb' }));
 function requireAdmin(req, res, next) {
   if (!ADMIN_KEY) return next();
   if ((req.get('x-admin-key') || '') !== ADMIN_KEY) return res.status(401).json({ error: '관리자 인증이 필요합니다.' });
+  next();
+}
+
+// --- 로그인 세션 (외부 의존성 없이 서명된 쿠키 사용) ---
+function parseCookies(header) {
+  const out = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function sign(value) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(value).digest('base64url');
+}
+function makeSessionToken(username) {
+  const payload = Buffer.from(JSON.stringify({ u: username, exp: Date.now() + SESSION_MAX_AGE_MS })).toString('base64url');
+  return `${payload}.${sign(payload)}`;
+}
+function verifySessionToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  let expected;
+  try { expected = sign(payload); } catch { return null; }
+  if (expected.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) return null;
+  let data;
+  try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { return null; }
+  if (!data || typeof data.exp !== 'number' || Date.now() > data.exp) return null;
+  return data;
+}
+function requireLogin(req, res, next) {
+  const cookies = parseCookies(req.headers.cookie);
+  const session = verifySessionToken(cookies[COOKIE_NAME]);
+  if (!session) {
+    if (req.path.startsWith('/api/')) return res.status(401).json({ error: '로그인이 필요합니다.' });
+    return res.redirect('/login');
+  }
   next();
 }
 function sanitizeName(name) {
@@ -102,8 +150,22 @@ function parseProgress(line,job){
 function cleanupTemp(jobId){for(const e of fs.readdirSync(TEMP_DIR,{withFileTypes:true})){if(e.isFile()&&e.name.startsWith(`${jobId}.`)){try{fs.unlinkSync(path.join(TEMP_DIR,e.name))}catch{}}}}
 function finishJob(job,ok,error){if(job.status==='completed'||job.status==='failed')return;runningJobs=Math.max(0,runningJobs-1);job.status=ok?'completed':'failed';job.percent=ok?100:job.percent;job.error=error||null;job.finishedAt=Date.now();job.updatedAt=Date.now();job.pid=null;}
 function buildArgs(url,tempBase){
-  const a=['--no-playlist','--newline','--progress','--progress-template','[download] %(progress._percent_str)s|%(progress._downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s','--ffmpeg-location',FFMPEG_BIN,'-f','bv*+ba/b','--merge-output-format','mp4','--windows-filenames','--no-part','-o',`${tempBase}.%(ext)s`,url];
+  const a=['--no-playlist','--newline','--progress','--progress-template','[download] %(progress._percent_str)s|%(progress._downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s','--ffmpeg-location',FFMPEG_LOCATION,'-f','bv*+ba/b','--merge-output-format','mp4','--windows-filenames','--no-part','-o',`${tempBase}.%(ext)s`,url];
   if(YOUTUBE_COOKIES_FILE)a.splice(a.length-1,0,'--cookies',YOUTUBE_COOKIES_FILE); if(YOUTUBE_EXTRACTOR_ARGS)a.splice(a.length-1,0,'--extractor-args',YOUTUBE_EXTRACTOR_ARGS); return a;
+}
+function mergeIfSplit(job,candidates){
+  // yt-dlp가 ffmpeg 병합에 실패하면 비디오/오디오 스트림이 분리된 채로 남을 수 있음.
+  // 이 경우 서버가 직접 ffmpeg로 병합을 한 번 더 시도해서 무음 영상이 저장되는 것을 방지.
+  const AUDIO_EXT=new Set(['.m4a','.webm','.opus','.aac','.mp3','.ogg']);
+  const videoFile=candidates.find(p=>p.toLowerCase().endsWith('.mp4')||p.toLowerCase().endsWith('.mkv')||p.toLowerCase().endsWith('.webm'));
+  const audioFile=candidates.find(p=>p!==videoFile&&AUDIO_EXT.has(path.extname(p).toLowerCase()));
+  if(candidates.length<2||!videoFile||!audioFile)return null;
+  const mergedPath=path.join(TEMP_DIR,`${job.id}.merged.mp4`);
+  const args=['-y','-i',videoFile,'-i',audioFile,'-c:v','copy','-c:a','aac','-map','0:v:0','-map','1:a:0',mergedPath];
+  const res=spawnSync(FFMPEG_BIN,args,{cwd:__dirname,windowsHide:true});
+  if(res.status===0&&fs.existsSync(mergedPath))return mergedPath;
+  try{fs.unlinkSync(mergedPath)}catch{}
+  return null;
 }
 function startJob(job){
   runningJobs++; job.status='downloading'; job.phase='YouTube 다운로드 중'; job.startedAt=Date.now();
@@ -116,25 +178,56 @@ function startJob(job){
     if(code!==0){finishJob(job,false,err.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' ')||`yt-dlp 종료 코드 ${code}`);cleanupTemp(job.id);pumpQueue();return}
     const candidates=fs.readdirSync(TEMP_DIR,{withFileTypes:true}).filter(e=>e.isFile()&&e.name.startsWith(`${job.id}.`)).map(e=>path.join(TEMP_DIR,e.name)).filter(p=>!p.endsWith('.part'));
     if(!candidates.length){finishJob(job,false,'다운로드된 파일을 찾지 못했습니다.');pumpQueue();return}
-    const source=candidates.find(p=>p.toLowerCase().endsWith('.mp4'))||candidates[0], ext=path.extname(source).toLowerCase()||'.mp4', finalId=makeId(), base=sanitizeName(job.title||path.basename(source,ext)||'youtube-video'), finalPath=path.join(UPLOAD_DIR,`${finalId}__${base}${ext}`);
+    const merged=mergeIfSplit(job,candidates);
+    const source=merged||candidates.find(p=>p.toLowerCase().endsWith('.mp4'))||candidates[0], ext=path.extname(source).toLowerCase()||'.mp4', finalId=makeId(), base=sanitizeName(job.title||path.basename(source,ext)||'youtube-video'), finalPath=path.join(UPLOAD_DIR,`${finalId}__${base}${ext}`);
     try{if(STORAGE_LIMIT>0&&totalBytes()+fs.statSync(source).size>STORAGE_LIMIT)throw new Error('저장 공간이 부족합니다.');fs.renameSync(source,finalPath);job.result=makeFileRecord(finalId,`${base}${ext}`,fs.statSync(finalPath));finishJob(job,true)}catch(e){finishJob(job,false,e.message)}finally{cleanupTemp(job.id);pumpQueue()}
   });
 }
 function pumpQueue(){while(runningJobs<MAX_YOUTUBE_JOBS){const next=[...jobs.values()].find(j=>j.status==='queued');if(!next)break;startJob(next)}}
 setInterval(()=>{const now=Date.now();for(const[id,j]of jobs)if((j.status==='completed'||j.status==='failed')&&now-j.updatedAt>JOB_TTL_MS)jobs.delete(id);pumpQueue()},30000).unref();
 
+app.post('/api/login',(req,res)=>{
+  const { username, password } = req.body || {};
+  if (String(username||'') !== LOGIN_USER || String(password||'') !== LOGIN_PASS) {
+    return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
+  }
+  const token = makeSessionToken(username);
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${Math.floor(SESSION_MAX_AGE_MS/1000)}; SameSite=Lax`);
+  res.json({ ok: true });
+});
+app.post('/api/logout',(_r,res)=>{
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
+  res.json({ ok: true });
+});
+app.get('/login',(req,res)=>{
+  const cookies = parseCookies(req.headers.cookie);
+  if (verifySessionToken(cookies[COOKIE_NAME])) return res.redirect('/');
+  res.sendFile(path.join(__dirname,'public','login.html'));
+});
 app.get('/api/config',(_r,res)=>res.json({publicUrl:PUBLIC_URL,authRequired:Boolean(ADMIN_KEY),maxFileSize:MAX_FILE_SIZE,storageLimit:STORAGE_LIMIT,youtubeImport:true}));
-app.get('/api/files',requireAdmin,(_r,res)=>{const files=listFiles();res.json({files,totalFiles:files.length,usedBytes:files.reduce((s,f)=>s+f.size,0),storageLimit:STORAGE_LIMIT})});
-app.post('/api/upload',requireAdmin,(req,res)=>{const before=totalBytes();upload.single('file')(req,res,err=>{if(err){if(err.code==='LIMIT_FILE_SIZE')return res.status(413).json({error:'파일 크기 제한을 초과했습니다.'});return res.status(400).json({error:err.message||'업로드에 실패했습니다.'})}if(!req.file)return res.status(400).json({error:'파일이 없습니다.'});if(STORAGE_LIMIT>0&&before+req.file.size>STORAGE_LIMIT)return fs.unlink(req.file.path,()=>res.status(413).json({error:'저장 공간이 부족합니다.'}));res.status(201).json(makeFileRecord(req.file.filename.split('__')[0],req.file.originalname,fs.statSync(req.file.path)))})});
-app.post('/api/youtube/import',requireAdmin,(req,res)=>{const url=String(req.body?.url||'').trim();if(!/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(url))return res.status(400).json({error:'올바른 YouTube URL을 입력하세요.'});const queued=[...jobs.values()].filter(j=>j.status==='queued'||j.status==='downloading').length;if(queued>=MAX_YOUTUBE_JOBS+4)return res.status(429).json({error:'가져오기 작업이 너무 많이 대기 중입니다.'});const job={id:makeId(),url,status:'queued',phase:'대기 중',percent:0,downloaded:0,total:0,speed:'',eta:'',title:'',error:null,result:null,createdAt:Date.now(),updatedAt:Date.now(),pid:null};jobs.set(job.id,job);pumpQueue();res.status(202).json({jobId:job.id,status:job.status})});
-app.get('/api/youtube/jobs/:id',requireAdmin,(req,res)=>{const j=jobs.get(req.params.id);if(!j)return res.status(404).json({error:'가져오기 작업을 찾을 수 없습니다.'});res.json({id:j.id,status:j.status,phase:j.phase,percent:j.percent,downloaded:j.downloaded,total:j.total,speed:j.speed,eta:j.eta,error:j.error,result:j.result})});
+app.get('/api/files',requireLogin,requireAdmin,(_r,res)=>{const files=listFiles();res.json({files,totalFiles:files.length,usedBytes:files.reduce((s,f)=>s+f.size,0),storageLimit:STORAGE_LIMIT})});
+app.post('/api/upload',requireLogin,requireAdmin,(req,res)=>{const before=totalBytes();upload.single('file')(req,res,err=>{if(err){if(err.code==='LIMIT_FILE_SIZE')return res.status(413).json({error:'파일 크기 제한을 초과했습니다.'});return res.status(400).json({error:err.message||'업로드에 실패했습니다.'})}if(!req.file)return res.status(400).json({error:'파일이 없습니다.'});if(STORAGE_LIMIT>0&&before+req.file.size>STORAGE_LIMIT)return fs.unlink(req.file.path,()=>res.status(413).json({error:'저장 공간이 부족합니다.'}));res.status(201).json(makeFileRecord(req.file.filename.split('__')[0],req.file.originalname,fs.statSync(req.file.path)))})});
+app.post('/api/youtube/import',requireLogin,requireAdmin,(req,res)=>{const url=String(req.body?.url||'').trim();if(!/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(url))return res.status(400).json({error:'올바른 YouTube URL을 입력하세요.'});const queued=[...jobs.values()].filter(j=>j.status==='queued'||j.status==='downloading').length;if(queued>=MAX_YOUTUBE_JOBS+4)return res.status(429).json({error:'가져오기 작업이 너무 많이 대기 중입니다.'});const job={id:makeId(),url,status:'queued',phase:'대기 중',percent:0,downloaded:0,total:0,speed:'',eta:'',title:'',error:null,result:null,createdAt:Date.now(),updatedAt:Date.now(),pid:null};jobs.set(job.id,job);pumpQueue();res.status(202).json({jobId:job.id,status:job.status})});
+app.get('/api/youtube/jobs/:id',requireLogin,requireAdmin,(req,res)=>{const j=jobs.get(req.params.id);if(!j)return res.status(404).json({error:'가져오기 작업을 찾을 수 없습니다.'});res.json({id:j.id,status:j.status,phase:j.phase,percent:j.percent,downloaded:j.downloaded,total:j.total,speed:j.speed,eta:j.eta,error:j.error,result:j.result})});
 app.get('/api/share/:id',(req,res)=>{const fp=findFile(req.params.id);if(!fp)return res.status(404).json({error:'파일을 찾을 수 없습니다.'});const p=parseStoredName(path.basename(fp)),s=fs.statSync(fp),id=encodeURIComponent(p.id),n=encodeURIComponent(p.originalName);res.json({id:p.id,name:p.originalName,size:s.size,updatedAt:s.mtime.toISOString(),type:contentType(p.originalName),streamUrl:`${PUBLIC_URL}/v/${id}/${n}`,vrchatUrl:`${PUBLIC_URL}/v/${id}/${n}`,downloadUrl:`${PUBLIC_URL}/download/${id}`,shareUrl:`${PUBLIC_URL}/f/${id}`})});
 app.get('/v/:id/:filename',(req,res)=>serveMedia(req,res,req.params.id));app.head('/v/:id/:filename',(req,res)=>serveMedia(req,res,req.params.id));
 app.get('/stream/:id',(req,res)=>serveMedia(req,res,req.params.id));app.head('/stream/:id',(req,res)=>serveMedia(req,res,req.params.id));
 app.get('/download/:id',(req,res)=>{const fp=findFile(req.params.id);if(!fp)return res.status(404).send('파일을 찾을 수 없습니다.');const p=parseStoredName(path.basename(fp));res.download(fp,p.originalName)});
 app.get('/f/:id',(req,res)=>{if(!findFile(req.params.id))return res.status(404).send('파일을 찾을 수 없습니다.');res.sendFile(path.join(__dirname,'public','share.html'))});
-app.delete('/api/files/:id',requireAdmin,(req,res)=>{const fp=findFile(req.params.id);if(!fp)return res.status(404).json({error:'파일을 찾을 수 없습니다.'});fs.unlink(fp,e=>e?res.status(500).json({error:'파일 삭제에 실패했습니다.'}):res.json({ok:true}))});
+app.delete('/api/files/:id',requireLogin,requireAdmin,(req,res)=>{const fp=findFile(req.params.id);if(!fp)return res.status(404).json({error:'파일을 찾을 수 없습니다.'});fs.unlink(fp,e=>e?res.status(500).json({error:'파일 삭제에 실패했습니다.'}):res.json({ok:true}))});
 app.get('/api/health',(_r,res)=>res.json({ok:true,uptime:process.uptime()}));
-app.use(express.static(path.join(__dirname,'public'),{extensions:['html']}));
+app.get('/',requireLogin,(_r,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
+app.get('/index.html',requireLogin,(_r,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
+app.use(express.static(path.join(__dirname,'public'),{extensions:['html'],index:false}));
 app.use((err,_req,res,_next)=>{console.error(err);if(!res.headersSent)res.status(500).json({error:'서버 오류가 발생했습니다.'})});
-app.listen(PORT,'0.0.0.0',()=>{console.log(`Redplane NAS listening on 0.0.0.0:${PORT}`);console.log(`Public URL: ${PUBLIC_URL}`);console.log(`YouTube importer: ${YTDLP_BIN}`)});
+app.listen(PORT,'0.0.0.0',()=>{
+  console.log(`YouTube Link Converter listening on 0.0.0.0:${PORT}`);
+  console.log(`Public URL: ${PUBLIC_URL}`);
+  console.log(`YouTube importer: ${YTDLP_BIN}`);
+  const ffCheck=spawnSync(FFMPEG_BIN,['-version'],{windowsHide:true});
+  if(ffCheck.error||ffCheck.status!==0){
+    console.warn(`[WARN] ffmpeg를 실행할 수 없습니다 (FFMPEG_BIN=${FFMPEG_BIN}). YouTube 가져오기 시 영상에 소리가 없을 수 있습니다. .env의 FFMPEG_BIN 경로를 확인하세요.`);
+  }else{
+    console.log(`ffmpeg OK: ${FFMPEG_BIN}`);
+  }
+});

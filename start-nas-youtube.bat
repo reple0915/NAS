@@ -1,23 +1,23 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Redplane NAS - YouTube Edition
+title YouTube Link Converter
 
 echo ========================================
-echo   Redplane NAS - YouTube Edition
+echo   YouTube Link Converter
 echo ========================================
 echo.
 
 where node >nul 2>&1
 if errorlevel 1 (
-  echo [ERROR] Node.js가 설치되어 있지 않거나 PATH에 없습니다.
+  echo [ERROR] Node.js was not found, or it is not on PATH.
   pause
   exit /b 1
 )
 
 where npm >nul 2>&1
 if errorlevel 1 (
-  echo [ERROR] npm이 설치되어 있지 않거나 PATH에 없습니다.
+  echo [ERROR] npm was not found, or it is not on PATH.
   pause
   exit /b 1
 )
@@ -25,7 +25,7 @@ if errorlevel 1 (
 where caddy >nul 2>&1
 if errorlevel 1 (
   if not exist "%~dp0caddy.exe" (
-    echo [ERROR] Caddy를 찾을 수 없습니다. caddy.exe를 PATH에 추가하거나 이 폴더에 넣으세요.
+    echo [ERROR] Caddy was not found. Add caddy.exe to PATH, or place it in this folder.
     pause
     exit /b 1
   ) else (
@@ -38,8 +38,8 @@ if errorlevel 1 (
 where yt-dlp >nul 2>&1
 if errorlevel 1 (
   if not exist "%~dp0yt-dlp.exe" (
-    echo [ERROR] yt-dlp를 찾을 수 없습니다.
-    echo         yt-dlp.exe를 PATH에 추가하거나 이 폴더에 넣으세요.
+    echo [ERROR] yt-dlp was not found.
+    echo         Add yt-dlp.exe to PATH, or place it in this folder.
     pause
     exit /b 1
   )
@@ -48,32 +48,52 @@ if errorlevel 1 (
 where ffmpeg >nul 2>&1
 if errorlevel 1 (
   if not exist "%~dp0ffmpeg.exe" (
-    echo [ERROR] ffmpeg를 찾을 수 없습니다.
-    echo         ffmpeg.exe를 PATH에 추가하거나 이 폴더에 넣으세요.
+    echo [ERROR] ffmpeg was not found.
+    echo         Add ffmpeg.exe to PATH, or place it in this folder.
     pause
     exit /b 1
   )
 )
 
 if not exist "%~dp0node_modules" (
-  echo [INFO] Node 모듈이 없어 npm install을 실행합니다...
+  echo [INFO] Node modules not found. Running npm install...
   call npm install
   if errorlevel 1 (
-    echo [ERROR] npm install 실패
+    echo [ERROR] npm install failed.
     pause
     exit /b 1
   )
 )
 
-echo [1/2] NAS 서버 시작...
-start "Redplane NAS" cmd /k "cd /d "%~dp0" && npm start"
+echo [1/2] Starting NAS server (background)...
+start /b "" cmd /c npm start
 
 timeout /t 2 /nobreak >nul
 
-echo [2/2] Caddy 시작...
-start "Redplane Caddy" cmd /k "cd /d "%~dp0" && "%CADDY_CMD%" run --config Caddyfile"
+echo [2/2] Starting Caddy (background)...
+start /b "" cmd /c ""%CADDY_CMD%" run --config Caddyfile"
+
+timeout /t 3 /nobreak >nul
+
+echo Opening browser...
+where chrome >nul 2>&1
+if not errorlevel 1 (
+    start "" chrome "https://redplane.kro.kr"
+) else (
+    if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (
+        start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" "https://redplane.kro.kr"
+    ) else if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
+        start "" "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" "https://redplane.kro.kr"
+    ) else (
+        start "" "https://redplane.kro.kr"
+    )
+)
 
 echo.
-echo 서버 시작 명령을 실행했습니다.
-echo 웹: https://redplane.kro.kr
-pause
+echo Server is running in this window.
+echo Web: https://redplane.kro.kr
+echo.
+echo Closing THIS window will stop both the server and Caddy.
+echo Node.js and Caddy log output will appear below:
+echo ----------------------------------------
+pause >nul
