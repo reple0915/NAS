@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const express = require('express');
+const bcrypt = require('bcryptjs');
 const multer = require('multer');
 
 const envPath = path.join(__dirname, '.env');
@@ -28,7 +29,11 @@ const MAX_FILE_SIZE = Number.parseInt(process.env.MAX_FILE_SIZE || String(20 * 1
 const STORAGE_LIMIT = Number.parseInt(process.env.STORAGE_LIMIT || '0', 10);
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const LOGIN_USER = process.env.LOGIN_USER || 'kmin0915';
-const LOGIN_PASS = process.env.LOGIN_PASS || '@kmin0915';
+// 비밀번호는 평문으로 저장하지 않고 bcrypt 해시로 저장/비교함. (cost factor 12: 시도당 연산 시간을 늘려 무차별 대입 공격을 어렵게 함)
+// 기본값은 '@kmin0915'의 해시. .env에 LOGIN_PASS_HASH를 넣으면 그 값을 우선 사용함.
+// 새 해시 생성 방법: node -e "console.log(require('bcryptjs').hashSync('새비밀번호',12))"
+const DEFAULT_LOGIN_PASS_HASH = '$2b$12$Vl.n6Ve9/JEg9x3KNleKbub8NYmqAQhGWVaYm5KHvooPdIA/RUoWy';
+const LOGIN_PASS_HASH = process.env.LOGIN_PASS_HASH || DEFAULT_LOGIN_PASS_HASH;
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const COOKIE_NAME = 'nas_session';
@@ -37,6 +42,10 @@ const FFMPEG_BIN = process.env.FFMPEG_BIN || 'ffmpeg';
 // yt-dlp의 --ffmpeg-location은 버전에 따라 "실행 파일 경로" 또는 "실행 파일이 있는 폴더"를 요구함.
 // 절대/상대 경로로 지정된 경우(파일명이 아닌 경로 구분자가 포함된 경우) 폴더 경로를 넘겨 호환성을 높임.
 const FFMPEG_LOCATION = (FFMPEG_BIN.includes('/') || FFMPEG_BIN.includes('\\')) ? path.dirname(FFMPEG_BIN) : FFMPEG_BIN;
+// ffprobe는 보통 ffmpeg와 같은 폴더에 있음. FFMPEG_BIN이 경로를 포함하면 같은 폴더에서 ffprobe를 찾음.
+const FFPROBE_BIN = process.env.FFPROBE_BIN || ((FFMPEG_BIN.includes('/') || FFMPEG_BIN.includes('\\'))
+  ? path.join(path.dirname(FFMPEG_BIN), path.basename(FFMPEG_BIN).replace(/ffmpeg/i, 'ffprobe'))
+  : 'ffprobe');
 const YOUTUBE_COOKIES_FILE = process.env.YOUTUBE_COOKIES_FILE || '';
 const YOUTUBE_EXTRACTOR_ARGS = process.env.YOUTUBE_EXTRACTOR_ARGS || '';
 const MAX_YOUTUBE_JOBS = Math.max(1, Number.parseInt(process.env.MAX_YOUTUBE_JOBS || '1', 10));
@@ -47,6 +56,60 @@ fs.mkdirSync(TEMP_DIR, { recursive: true });
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
+
+// --- 보안 헤더 (#17) ---
+app.use((req,res,next)=>{
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy','geolocation=(), microphone=(), camera=()');
+  if(req.secure) res.setHeader('Strict-Transport-Security','max-age=15552000; includeSubDomains');
+  // 이 앱은 인라인 <script>를 쓰는 단일 페이지들이라 script-src에 unsafe-inline이 필요함.
+  res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; media-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+  next();
+});
+
+// --- 간단한 인메모리 Rate limiting (#11) ---
+function makeRateLimiter(windowMs,max){
+  const hits=new Map();
+  setInterval(()=>{const now=Date.now();for(const[k,v]of hits)if(now-v.start>windowMs)hits.delete(k)},windowMs).unref();
+  return (req,res,next)=>{
+    const key=req.ip||'unknown', now=Date.now();
+    let rec=hits.get(key);
+    if(!rec||now-rec.start>windowMs){rec={start:now,count:0};hits.set(key,rec)}
+    rec.count++;
+    if(rec.count>max)return res.status(429).json({error:'요청이 너무 많습니다. 잠시 후 다시 시도하세요.'});
+    next();
+  };
+}
+const loginLimiter=makeRateLimiter(15*60*1000,10); // 로그인 시도: 15분당 10회
+const apiLimiter=makeRateLimiter(60*1000,120); // 일반 API: 분당 120회
+app.use('/api/',apiLimiter);
+
+// --- 로그인 전용 지수 백오프 잠금 (#11 강화) ---
+// 5회 연속 실패부터 IP를 잠그고, 실패할수록 잠금 시간이 30초 -> 1분 -> 2분 ... 최대 30분까지 늘어남.
+// 로그인에 성공하면 즉시 초기화됨.
+const loginFailures = new Map();
+setInterval(()=>{const now=Date.now();for(const[k,v]of loginFailures)if(now-v.lastAt>60*60*1000)loginFailures.delete(k)},60*60*1000).unref();
+function loginBruteForceGuard(req,res,next){
+  const key=req.ip||'unknown', rec=loginFailures.get(key);
+  if(rec&&rec.lockedUntil&&Date.now()<rec.lockedUntil){
+    const waitSec=Math.ceil((rec.lockedUntil-Date.now())/1000);
+    return res.status(429).json({error:`로그인 실패 횟수가 많아 잠시 잠겼습니다. ${waitSec}초 후 다시 시도하세요.`});
+  }
+  next();
+}
+function recordLoginResult(req,success){
+  const key=req.ip||'unknown';
+  if(success){loginFailures.delete(key);return}
+  const rec=loginFailures.get(key)||{count:0,lockedUntil:0,lastAt:0};
+  rec.count++; rec.lastAt=Date.now();
+  if(rec.count>=5){
+    const lockSeconds=Math.min(30*60,30*Math.pow(2,rec.count-5));
+    rec.lockedUntil=Date.now()+lockSeconds*1000;
+  }
+  loginFailures.set(key,rec);
+}
 
 function requireAdmin(req, res, next) {
   if (!ADMIN_KEY) return next();
@@ -153,15 +216,22 @@ function buildArgs(url,tempBase){
   const a=['--no-playlist','--newline','--progress','--progress-template','[download] %(progress._percent_str)s|%(progress._downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s','--ffmpeg-location',FFMPEG_LOCATION,'-f','bv*+ba/b','--merge-output-format','mp4','--windows-filenames','--no-part','-o',`${tempBase}.%(ext)s`,url];
   if(YOUTUBE_COOKIES_FILE)a.splice(a.length-1,0,'--cookies',YOUTUBE_COOKIES_FILE); if(YOUTUBE_EXTRACTOR_ARGS)a.splice(a.length-1,0,'--extractor-args',YOUTUBE_EXTRACTOR_ARGS); return a;
 }
+function probeHasStream(file,streamType){
+  const res=spawnSync(FFPROBE_BIN,['-v','error','-select_streams',streamType[0]+':0','-show_entries','stream=index','-of','csv=p=0',file],{windowsHide:true});
+  return res.status===0 && res.stdout && res.stdout.toString().trim().length>0;
+}
 function mergeIfSplit(job,candidates){
-  // yt-dlp가 ffmpeg 병합에 실패하면 비디오/오디오 스트림이 분리된 채로 남을 수 있음.
-  // 이 경우 서버가 직접 ffmpeg로 병합을 한 번 더 시도해서 무음 영상이 저장되는 것을 방지.
-  const AUDIO_EXT=new Set(['.m4a','.webm','.opus','.aac','.mp3','.ogg']);
-  const videoFile=candidates.find(p=>p.toLowerCase().endsWith('.mp4')||p.toLowerCase().endsWith('.mkv')||p.toLowerCase().endsWith('.webm'));
-  const audioFile=candidates.find(p=>p!==videoFile&&AUDIO_EXT.has(path.extname(p).toLowerCase()));
-  if(candidates.length<2||!videoFile||!audioFile)return null;
+  // yt-dlp가 ffmpeg 병합에 실패하면 비디오 전용/오디오 전용 스트림이 분리된 채로 남을 수 있음.
+  // 확장자로 추측하지 않고 ffprobe로 실제 스트림 종류를 확인해서 정확히 판별한 뒤, 필요하면 서버가 직접 병합함.
+  if(candidates.length<2)return null;
+  const info=candidates.map(p=>({p,hasVideo:probeHasStream(p,'video'),hasAudio:probeHasStream(p,'audio')}));
+  const complete=info.find(i=>i.hasVideo&&i.hasAudio);
+  if(complete)return complete.p; // 이미 영상+오디오가 다 있는 파일이 존재함 (다른 파일은 부산물)
+  const videoOnly=info.find(i=>i.hasVideo&&!i.hasAudio);
+  const audioOnly=info.find(i=>i.hasAudio&&!i.hasVideo);
+  if(!videoOnly||!audioOnly)return null;
   const mergedPath=path.join(TEMP_DIR,`${job.id}.merged.mp4`);
-  const args=['-y','-i',videoFile,'-i',audioFile,'-c:v','copy','-c:a','aac','-map','0:v:0','-map','1:a:0',mergedPath];
+  const args=['-y','-i',videoOnly.p,'-i',audioOnly.p,'-c:v','copy','-c:a','aac','-map','0:v:0','-map','1:a:0',mergedPath];
   const res=spawnSync(FFMPEG_BIN,args,{cwd:__dirname,windowsHide:true});
   if(res.status===0&&fs.existsSync(mergedPath))return mergedPath;
   try{fs.unlinkSync(mergedPath)}catch{}
@@ -186,17 +256,21 @@ function startJob(job){
 function pumpQueue(){while(runningJobs<MAX_YOUTUBE_JOBS){const next=[...jobs.values()].find(j=>j.status==='queued');if(!next)break;startJob(next)}}
 setInterval(()=>{const now=Date.now();for(const[id,j]of jobs)if((j.status==='completed'||j.status==='failed')&&now-j.updatedAt>JOB_TTL_MS)jobs.delete(id);pumpQueue()},30000).unref();
 
-app.post('/api/login',(req,res)=>{
+app.post('/api/login',loginLimiter,loginBruteForceGuard,(req,res)=>{
   const { username, password } = req.body || {};
-  if (String(username||'') !== LOGIN_USER || String(password||'') !== LOGIN_PASS) {
+  const userOk = String(username||'') === LOGIN_USER;
+  const passOk = bcrypt.compareSync(String(password||''), LOGIN_PASS_HASH);
+  if (!userOk || !passOk) {
+    recordLoginResult(req,false);
     return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
   }
+  recordLoginResult(req,true);
   const token = makeSessionToken(username);
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${Math.floor(SESSION_MAX_AGE_MS/1000)}; SameSite=Lax`);
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${Math.floor(SESSION_MAX_AGE_MS/1000)}; SameSite=Strict${req.secure?'; Secure':''}`);
   res.json({ ok: true });
 });
-app.post('/api/logout',(_r,res)=>{
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
+app.post('/api/logout',(req,res)=>{
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=Strict${req.secure?'; Secure':''}`);
   res.json({ ok: true });
 });
 app.get('/login',(req,res)=>{
@@ -229,5 +303,11 @@ app.listen(PORT,'0.0.0.0',()=>{
     console.warn(`[WARN] ffmpeg를 실행할 수 없습니다 (FFMPEG_BIN=${FFMPEG_BIN}). YouTube 가져오기 시 영상에 소리가 없을 수 있습니다. .env의 FFMPEG_BIN 경로를 확인하세요.`);
   }else{
     console.log(`ffmpeg OK: ${FFMPEG_BIN}`);
+  }
+  const fpCheck=spawnSync(FFPROBE_BIN,['-version'],{windowsHide:true});
+  if(fpCheck.error||fpCheck.status!==0){
+    console.warn(`[WARN] ffprobe를 실행할 수 없습니다 (FFPROBE_BIN=${FFPROBE_BIN}). 영상/오디오 분리 여부를 판별하지 못해 병합 복구 기능이 동작하지 않을 수 있습니다.`);
+  }else{
+    console.log(`ffprobe OK: ${FFPROBE_BIN}`);
   }
 });
