@@ -1,92 +1,99 @@
 @echo off
-setlocal EnableExtensions
+setlocal
 cd /d "%~dp0"
-title Redplane NAS - YouTube Edition
+title YouTube Link Converter
 
 echo ========================================
-echo   Redplane NAS - YouTube Edition
+echo   YouTube Link Converter
 echo ========================================
 echo.
 
 where node >nul 2>&1
-if errorlevel 1 goto :NO_NODE
-where npm >nul 2>&1
-if errorlevel 1 goto :NO_NODE
-
-set "YTDLP_BIN="
-where yt-dlp >nul 2>&1
-if not errorlevel 1 for /f "delims=" %%I in ('where yt-dlp') do if not defined YTDLP_BIN set "YTDLP_BIN=%%I"
-if not defined YTDLP_BIN if exist "%~dp0yt-dlp.exe" set "YTDLP_BIN=%~dp0yt-dlp.exe"
-if not defined YTDLP_BIN if exist "%USERPROFILE%\bin\yt-dlp.exe" set "YTDLP_BIN=%USERPROFILE%\bin\yt-dlp.exe"
-if not defined YTDLP_BIN goto :NO_YTDLP
-
-set "FFMPEG_BIN="
-where ffmpeg >nul 2>&1
-if not errorlevel 1 for /f "delims=" %%I in ('where ffmpeg') do if not defined FFMPEG_BIN set "FFMPEG_BIN=%%I"
-if not defined FFMPEG_BIN if exist "%~dp0ffmpeg.exe" set "FFMPEG_BIN=%~dp0ffmpeg.exe"
-if not defined FFMPEG_BIN if exist "%USERPROFILE%\bin\ffmpeg.exe" set "FFMPEG_BIN=%USERPROFILE%\bin\ffmpeg.exe"
-if not defined FFMPEG_BIN goto :NO_FFMPEG
-
-set "FFPROBE_BIN="
-where ffprobe >nul 2>&1
-if not errorlevel 1 for /f "delims=" %%I in ('where ffprobe') do if not defined FFPROBE_BIN set "FFPROBE_BIN=%%I"
-if not defined FFPROBE_BIN if exist "%~dp0ffprobe.exe" set "FFPROBE_BIN=%~dp0ffprobe.exe"
-if not defined FFPROBE_BIN if exist "%USERPROFILE%\bin\ffprobe.exe" set "FFPROBE_BIN=%USERPROFILE%\bin\ffprobe.exe"
-if not defined FFPROBE_BIN goto :NO_FFPROBE
-
-set "CADDY_CMD="
-where caddy >nul 2>&1
-if not errorlevel 1 set "CADDY_CMD=caddy"
-if not defined CADDY_CMD if exist "%~dp0caddy.exe" set "CADDY_CMD=%~dp0caddy.exe"
-if not defined CADDY_CMD goto :NO_CADDY
-
-echo yt-dlp: %YTDLP_BIN%
-echo ffmpeg:  %FFMPEG_BIN%
-echo ffprobe: %FFPROBE_BIN%
-echo caddy:   %CADDY_CMD%
-echo.
-
-if not exist "%~dp0node_modules" (
-  echo Installing Node modules...
-  call npm install
-  if errorlevel 1 goto :NPM_ERROR
+if errorlevel 1 (
+  echo [ERROR] Node.js was not found, or it is not on PATH.
+  pause
+  exit /b 1
 )
 
-echo Starting NAS server...
-start "Redplane NAS" cmd /k "cd /d "%~dp0" && npm start"
+where npm >nul 2>&1
+if errorlevel 1 (
+  echo [ERROR] npm was not found, or it is not on PATH.
+  pause
+  exit /b 1
+)
+
+where caddy >nul 2>&1
+if errorlevel 1 (
+  if not exist "%~dp0caddy.exe" (
+    echo [ERROR] Caddy was not found. Add caddy.exe to PATH, or place it in this folder.
+    pause
+    exit /b 1
+  ) else (
+    set "CADDY_CMD=%~dp0caddy.exe"
+  )
+) else (
+  set "CADDY_CMD=caddy"
+)
+
+where yt-dlp >nul 2>&1
+if errorlevel 1 (
+  if not exist "%~dp0yt-dlp.exe" (
+    echo [ERROR] yt-dlp was not found.
+    echo         Add yt-dlp.exe to PATH, or place it in this folder.
+    pause
+    exit /b 1
+  )
+)
+
+where ffmpeg >nul 2>&1
+if errorlevel 1 (
+  if not exist "%~dp0ffmpeg.exe" (
+    echo [ERROR] ffmpeg was not found.
+    echo         Add ffmpeg.exe to PATH, or place it in this folder.
+    pause
+    exit /b 1
+  )
+)
+
+if not exist "%~dp0node_modules" (
+  echo [INFO] Node modules not found. Running npm install...
+  call npm install
+  if errorlevel 1 (
+    echo [ERROR] npm install failed.
+    pause
+    exit /b 1
+  )
+)
+
+echo [1/2] Starting NAS server (background)...
+start /b "" cmd /c npm start
 
 timeout /t 2 /nobreak >nul
 
-echo Starting Caddy...
-start "Redplane Caddy" cmd /k "cd /d "%~dp0" && %CADDY_CMD% run --config Caddyfile"
+echo [2/2] Starting Caddy (background)...
+start /b "" cmd /c ""%CADDY_CMD%" run --config Caddyfile"
+
+timeout /t 3 /nobreak >nul
+
+echo Opening browser...
+where chrome >nul 2>&1
+if not errorlevel 1 (
+    start "" chrome "https://redplane.kro.kr"
+) else (
+    if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (
+        start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" "https://redplane.kro.kr"
+    ) else if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
+        start "" "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" "https://redplane.kro.kr"
+    ) else (
+        start "" "https://redplane.kro.kr"
+    )
+)
 
 echo.
-echo NAS: https://redplane.kro.kr
-echo Close this window after the two server windows have started.
-pause
-exit /b 0
-
-:NO_NODE
-echo ERROR: Node.js or npm was not found in PATH.
-pause
-exit /b 1
-:NO_YTDLP
-echo ERROR: yt-dlp was not found. Install it or put yt-dlp.exe in this folder.
-pause
-exit /b 1
-:NO_FFMPEG
-echo ERROR: ffmpeg was not found. Install it or put ffmpeg.exe in this folder.
-pause
-exit /b 1
-:NO_FFPROBE
-echo ERROR: ffprobe was not found. Install it or put ffprobe.exe in this folder.
-pause
-exit /b 1
-:NO_CADDY
-echo ERROR: Caddy was not found in PATH or this folder.
-pause
-exit /b 1
-:NPM_ERROR
-echo ERROR: npm install failed.
-pause
-exit /b 1
+echo Server is running in this window.
+echo Web: https://redplane.kro.kr
+echo.
+echo Closing THIS window will stop both the server and Caddy.
+echo Node.js and Caddy log output will appear below:
+echo ----------------------------------------
+pause >nul
